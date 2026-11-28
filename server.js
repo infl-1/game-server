@@ -8,16 +8,26 @@ const srv=http.createServer((q,r)=>{
     r.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-cache'});r.end(d)})});
 const wss=new WebSocketServer({server:srv,maxPayload:2048});
 const rooms=new Map();let nid=1;
+// p.rd = جاهز في الغرفة | p.im = داخل الجولة الشغالة | p.pm = شارك في الجولة (للنتائج)
 const send=(p,m)=>{if(p.ws.readyState===1)p.ws.send(JSON.stringify(m))};
-const bcast=(R,m,ex)=>R.pl.forEach(p=>p!==ex&&send(p,m));
-const info=R=>R.pl.map(p=>({id:p.id,n:p.n,t:p.t}));
-const lobby=R=>bcast(R,{t:'lobby',pl:info(R),teams:R.teams,host:R.pl[0].id,code:R.code,map:R.map});
+const bcast=(R,m,ex)=>R.pl.forEach(p=>p!==ex&&send(p,m));          // كل اللي في الغرفة
+const bm=(R,m,ex)=>R.pl.forEach(p=>p.im&&p!==ex&&send(p,m));        // بس اللي داخل القيم
+const act=R=>R.pl.filter(x=>x.im);
+const info=R=>R.pl.map(p=>({id:p.id,n:p.n,t:p.t,r:p.rd?1:0}));
+const lobby=R=>bcast(R,{t:'lobby',pl:info(R),teams:R.teams,host:R.pl[0].id,code:R.code,map:R.map,tm:R.tm,on:R.on});
 const hpNow=(p,t)=>Math.min(100,p.hp+25*Math.max(0,(t-p.ld-5000)/1000));
 function endRound(R){if(!R.on)return;R.on=0;clearTimeout(R.timer);
-  bcast(R,{t:'end',teams:R.teams,rows:R.pl.map(p=>({id:p.id,n:p.n,t:p.t,k:p.k,d:p.d}))})}
-function leave(p){const R=p.R;if(!R)return;p.R=null;R.pl=R.pl.filter(x=>x!==p);
-  if(!R.pl.length){clearTimeout(R.timer);rooms.delete(R.code);return}
-  bcast(R,{t:'gone',id:p.id});if(R.on&&R.pl.length<2)endRound(R);lobby(R)}
+  const m={t:'end',teams:R.teams,rows:R.pl.filter(p=>p.pm).map(p=>({id:p.id,n:p.n,t:p.t,k:p.k,d:p.d}))};
+  R.pl.forEach(p=>{if(p.im)send(p,m);p.im=0;p.pm=0;p.rd=0});   // الكل يرجع للغرفة وكل واحد لازم يجهز من جديد
+  lobby(R)}
+// لاعب طلع من الجولة (خروج للغرفة أو انقطع): نبلّغ اللي داخل القيم، وإذا ما بقي إلا واحد تنتهي بعد 3 ثواني
+function out(R,p){if(!R.on||!p.im)return;p.im=0;p.rd=0;
+  const rem=act(R).length,last=rem<2?1:0;
+  bm(R,{t:'left',id:p.id,n:p.n,rem,last});
+  if(last){const t0=R.t0;setTimeout(()=>{if(R.on&&R.t0===t0&&act(R).length<2)endRound(R)},3000)}}
+function leave(p){const R=p.R;if(!R)return;out(R,p);p.R=null;R.pl=R.pl.filter(x=>x!==p);
+  if(!R.pl.length){clearTimeout(R.timer);R.on=0;rooms.delete(R.code);return}
+  lobby(R)}
 function handle(p,m){
   const now=Date.now(),R=p.R;
   if(m.t==='join'){
@@ -27,24 +37,41 @@ function handle(p,m){
       if(T.pl.length>=6||T.on)return send(p,{t:'err',m:'الغرفة ممتلئة أو بدأت اللعب'})}
     else{let c;do{c=String(1000+Math.floor(Math.random()*9000))}while(rooms.has(c));
       T={code:c,pl:[],teams:1,map:'train',on:0,tm:120,timer:null,t0:0};rooms.set(c,T)}
-    const a=T.pl.filter(x=>!x.t).length;p.t=a>T.pl.length-a?1:0;p.R=T;T.pl.push(p);
+    const a=T.pl.filter(x=>!x.t).length;p.t=a>T.pl.length-a?1:0;p.rd=0;p.im=0;p.pm=0;p.R=T;T.pl.push(p);
     send(p,{t:'joined',id:p.id});lobby(T);return}
   if(!R)return;
   if(m.t==='team'&&!R.on){p.t^=1;lobby(R);return}
   if(m.t==='mode'&&!R.on&&R.pl[0]===p){R.teams^=1;lobby(R);return}
-  if(m.t==='go'&&R.pl[0]===p&&!R.on&&R.pl.length>=2){
-    R.map=/^\w{1,12}$/.test(m.map)?m.map:'train';R.tm=Math.max(30,Math.min(600,+m.tm||120));R.on=1;R.t0=now;
-    R.pl.forEach(x=>{x.hp=100;x.ld=0;x.al=1;x.k=0;x.d=0;x.free=1;x.lh=0});
+  if(m.t==='ready'&&!R.on&&R.pl[0]!==p){p.rd=p.rd?0:1;lobby(R);return}
+  if(m.t==='cfg'&&!R.on&&R.pl[0]===p){
+    if(/^\w{1,12}$/.test(m.map))R.map=m.map;
+    if(+m.tm)R.tm=Math.max(30,Math.min(600,+m.tm));
+    lobby(R);return}
+  // خروج من القيم الشغال إلى الغرفة (يبقى في الغرفة)
+  if(m.t==='quit'){if(R.on&&p.im){out(R,p);lobby(R)}return}
+  if(m.t==='go'&&R.pl[0]===p&&!R.on){
+    if(R.pl.length<2)return send(p,{t:'warn',m:'تحتاج لاعبين اثنين على الأقل'});
+    if(R.pl.some(x=>x!==p&&!x.rd))return send(p,{t:'warn',m:'لازم كل اللاعبين يضغطون جاهز'});
+    if(/^\w{1,12}$/.test(m.map))R.map=m.map;
+    R.tm=Math.max(30,Math.min(600,+m.tm||R.tm||120));R.on=1;R.t0=now;
+    R.pl.forEach(x=>{x.hp=100;x.ld=0;x.al=1;x.k=0;x.d=0;x.free=1;x.lh=0;x.im=1;x.pm=1;x.rd=0});
     bcast(R,{t:'start',map:R.map,tm:R.tm,teams:R.teams,pl:info(R)});
     R.timer=setTimeout(()=>endRound(R),R.tm*1000);return}
-  if(!R.on)return;
+  if(!R.on||!p.im)return;
   if(m.t==='s'&&p.al){
     let{x,z,yw,pt,st}=m;if(![x,z,yw,pt].every(Number.isFinite))return;
+    const y=Number.isFinite(m.y)?Math.max(0,Math.min(30,m.y)):0;
     if(!p.free){const dt=Math.min((now-p.ls)/1000,.5),mx=dt*9+1.5,d=Math.hypot(x-p.x,z-p.z);if(d>mx){x=p.x+(x-p.x)*mx/d;z=p.z+(z-p.z)*mx/d}}
-    p.free=0;p.x=x;p.z=z;p.ls=now;
-    bcast(R,{t:'s',id:p.id,x:+x.toFixed(2),z:+z.toFixed(2),yw,pt,st:st|0},p);return}
+    p.free=0;p.x=x;p.z=z;p.y=y;p.ls=now;
+    bm(R,{t:'s',id:p.id,x:+x.toFixed(2),z:+z.toFixed(2),y:+y.toFixed(2),yw,pt,st:st|0},p);return}
+  // أصوات اللاعب (طلقة/قفز/نزول/تعبئة): السيرفر يمرّرها للباقي بمكانه الحقيقي المعروف عنده
+  if(m.t==='fx'&&p.al){
+    if(!{shot:1,jump:1,land:1,reload:1}[m.k])return;
+    const w=WP[m.w]?m.w:'ar',gap=m.k==='shot'?60000/WP[w].rpm*.5:120;
+    p.fxl=p.fxl||{};if(now-(p.fxl[m.k]||0)<gap)return;p.fxl[m.k]=now;
+    bm(R,{t:'fx',id:p.id,k:m.k,w,x:+p.x.toFixed(2),z:+p.z.toFixed(2),y:+(p.y||0).toFixed(2)},p);return}
   if(m.t==='hit'&&p.al){
-    const tg=R.pl.find(x=>x.id===m.id);if(!tg||tg===p||!tg.al)return;
+    const tg=R.pl.find(x=>x.id===m.id);if(!tg||tg===p||!tg.al||!tg.im)return;
     if(R.teams&&tg.t===p.t)return;
     const W=WP[m.w]||WP.ar;if(now-p.lh<60000/W.rpm*.7)return;
     const dist=Math.hypot(tg.x-p.x,tg.z-p.z);if(dist>150)return;
@@ -52,12 +79,12 @@ function handle(p,m){
       dmg=W.dmg*(W.auto?Math.max(.6,1-Math.max(0,dist-35)/120):1)*(hd?2:1);
     tg.hp=hpNow(tg,now)-dmg;tg.ld=now;
     if(tg.hp<=0){tg.hp=0;tg.al=0;p.k++;tg.d++;
-      send(tg,{t:'hp',hp:0});send(p,{t:'hm',head:hd,kill:1});bcast(R,{t:'die',id:tg.id,by:p.id});
-      setTimeout(()=>{if(tg.R===R&&R.on){tg.al=1;tg.hp=100;tg.ld=0;tg.free=1}},3000)}
+      send(tg,{t:'hp',hp:0});send(p,{t:'hm',head:hd,kill:1});bm(R,{t:'die',id:tg.id,by:p.id});
+      setTimeout(()=>{if(tg.R===R&&R.on&&tg.im){tg.al=1;tg.hp=100;tg.ld=0;tg.free=1}},3000)}
     else{send(tg,{t:'hp',hp:Math.round(tg.hp)});send(p,{t:'hm',head:hd,kill:0})}}
 }
 wss.on('connection',ws=>{
-  const p={id:'p'+nid++,ws,n:'لاعب',t:0,x:0,z:-300,hp:100,ld:0,al:1,k:0,d:0,lh:0,ls:Date.now(),free:1,R:null,mc:0,live:1};
+  const p={id:'p'+nid++,ws,n:'لاعب',t:0,x:0,z:-300,hp:100,ld:0,al:1,k:0,d:0,lh:0,ls:Date.now(),free:1,R:null,mc:0,live:1,rd:0,im:0,pm:0};
   ws.on('pong',()=>{p.live=1});
   ws.on('message',raw=>{if(++p.mc>60)return;let m;try{m=JSON.parse(raw)}catch(e){return}if(m&&typeof m==='object')handle(p,m)});
   ws.on('close',()=>leave(p));ws.on('error',()=>{});

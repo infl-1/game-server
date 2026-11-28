@@ -1,0 +1,68 @@
+// سيرفر اللعبة: يحسب الصحة والقتلات والوقت. يخدم index.html (اللعبة) ويستقبل اللاعبين عبر WebSocket
+const http=require('http'),fs=require('fs'),path=require('path'),{WebSocketServer}=require('ws');
+const WP={ak:{rpm:600,dmg:34,auto:1},ar:{rpm:650,dmg:28,auto:1},smg:{rpm:900,dmg:20,auto:1},snp:{rpm:45,dmg:100,auto:0},r1:{rpm:780,dmg:23,auto:1},r2:{rpm:560,dmg:36,auto:1}};
+const IDX=path.join(__dirname,'index.html');
+const srv=http.createServer((q,r)=>{
+  if(q.url==='/healthz'){r.end('ok');return}
+  fs.readFile(IDX,(e,d)=>{if(e){r.writeHead(404);return r.end('index.html missing')}
+    r.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-cache'});r.end(d)})});
+const wss=new WebSocketServer({server:srv,maxPayload:2048});
+const rooms=new Map();let nid=1;
+const send=(p,m)=>{if(p.ws.readyState===1)p.ws.send(JSON.stringify(m))};
+const bcast=(R,m,ex)=>R.pl.forEach(p=>p!==ex&&send(p,m));
+const info=R=>R.pl.map(p=>({id:p.id,n:p.n,t:p.t}));
+const lobby=R=>bcast(R,{t:'lobby',pl:info(R),teams:R.teams,host:R.pl[0].id,code:R.code,map:R.map});
+const hpNow=(p,t)=>Math.min(100,p.hp+25*Math.max(0,(t-p.ld-5000)/1000));
+function endRound(R){if(!R.on)return;R.on=0;clearTimeout(R.timer);
+  bcast(R,{t:'end',teams:R.teams,rows:R.pl.map(p=>({id:p.id,n:p.n,t:p.t,k:p.k,d:p.d}))})}
+function leave(p){const R=p.R;if(!R)return;p.R=null;R.pl=R.pl.filter(x=>x!==p);
+  if(!R.pl.length){clearTimeout(R.timer);rooms.delete(R.code);return}
+  bcast(R,{t:'gone',id:p.id});if(R.on&&R.pl.length<2)endRound(R);lobby(R)}
+function handle(p,m){
+  const now=Date.now(),R=p.R;
+  if(m.t==='join'){
+    if(R)return;p.n=String(m.n||'لاعب').replace(/[<>&"']/g,'').slice(0,12)||'لاعب';
+    let T;
+    if(m.code){T=rooms.get(String(m.code));if(!T)return send(p,{t:'err',m:'الغرفة غير موجودة'});
+      if(T.pl.length>=6||T.on)return send(p,{t:'err',m:'الغرفة ممتلئة أو بدأت اللعب'})}
+    else{let c;do{c=String(1000+Math.floor(Math.random()*9000))}while(rooms.has(c));
+      T={code:c,pl:[],teams:1,map:'train',on:0,tm:120,timer:null,t0:0};rooms.set(c,T)}
+    const a=T.pl.filter(x=>!x.t).length;p.t=a>T.pl.length-a?1:0;p.R=T;T.pl.push(p);
+    send(p,{t:'joined',id:p.id});lobby(T);return}
+  if(!R)return;
+  if(m.t==='team'&&!R.on){p.t^=1;lobby(R);return}
+  if(m.t==='mode'&&!R.on&&R.pl[0]===p){R.teams^=1;lobby(R);return}
+  if(m.t==='go'&&R.pl[0]===p&&!R.on&&R.pl.length>=2){
+    R.map=/^\w{1,12}$/.test(m.map)?m.map:'train';R.tm=Math.max(30,Math.min(600,+m.tm||120));R.on=1;R.t0=now;
+    R.pl.forEach(x=>{x.hp=100;x.ld=0;x.al=1;x.k=0;x.d=0;x.free=1;x.lh=0});
+    bcast(R,{t:'start',map:R.map,tm:R.tm,teams:R.teams,pl:info(R)});
+    R.timer=setTimeout(()=>endRound(R),R.tm*1000);return}
+  if(!R.on)return;
+  if(m.t==='s'&&p.al){
+    let{x,z,yw,pt,st}=m;if(![x,z,yw,pt].every(Number.isFinite))return;
+    if(!p.free){const dt=Math.min((now-p.ls)/1000,.5),mx=dt*9+1.5,d=Math.hypot(x-p.x,z-p.z);if(d>mx){x=p.x+(x-p.x)*mx/d;z=p.z+(z-p.z)*mx/d}}
+    p.free=0;p.x=x;p.z=z;p.ls=now;
+    bcast(R,{t:'s',id:p.id,x:+x.toFixed(2),z:+z.toFixed(2),yw,pt,st:st|0},p);return}
+  if(m.t==='hit'&&p.al){
+    const tg=R.pl.find(x=>x.id===m.id);if(!tg||tg===p||!tg.al)return;
+    if(R.teams&&tg.t===p.t)return;
+    const W=WP[m.w]||WP.ar;if(now-p.lh<60000/W.rpm*.7)return;
+    const dist=Math.hypot(tg.x-p.x,tg.z-p.z);if(dist>150)return;
+    p.lh=now;const hd=m.head?1:0,
+      dmg=W.dmg*(W.auto?Math.max(.6,1-Math.max(0,dist-35)/120):1)*(hd?2:1);
+    tg.hp=hpNow(tg,now)-dmg;tg.ld=now;
+    if(tg.hp<=0){tg.hp=0;tg.al=0;p.k++;tg.d++;
+      send(tg,{t:'hp',hp:0});send(p,{t:'hm',head:hd,kill:1});bcast(R,{t:'die',id:tg.id,by:p.id});
+      setTimeout(()=>{if(tg.R===R&&R.on){tg.al=1;tg.hp=100;tg.ld=0;tg.free=1}},3000)}
+    else{send(tg,{t:'hp',hp:Math.round(tg.hp)});send(p,{t:'hm',head:hd,kill:0})}}
+}
+wss.on('connection',ws=>{
+  const p={id:'p'+nid++,ws,n:'لاعب',t:0,x:0,z:-300,hp:100,ld:0,al:1,k:0,d:0,lh:0,ls:Date.now(),free:1,R:null,mc:0,live:1};
+  ws.on('pong',()=>{p.live=1});
+  ws.on('message',raw=>{if(++p.mc>60)return;let m;try{m=JSON.parse(raw)}catch(e){return}if(m&&typeof m==='object')handle(p,m)});
+  ws.on('close',()=>leave(p));ws.on('error',()=>{});
+});
+setInterval(()=>wss.clients.forEach(ws=>{}),1e9).unref();
+setInterval(()=>{for(const R of rooms.values())R.pl.forEach(p=>p.mc=0)},1000);
+setInterval(()=>wss.clients.forEach(ws=>{if(ws.dead){return ws.terminate()}ws.dead=1;ws.once('pong',()=>{ws.dead=0});try{ws.ping()}catch(e){}}),30000);
+srv.listen(process.env.PORT||3000,'0.0.0.0',()=>console.log('up'));

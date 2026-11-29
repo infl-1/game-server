@@ -5,6 +5,10 @@ const WM={ak:{mag:30,rl:2.4},ar:{mag:30,rl:2},smg:{mag:35,rl:1.8},snp:{mag:5,rl:
 const IDX=path.join(__dirname,'index.html');
 const srv=http.createServer((q,r)=>{
   if(q.url==='/healthz'){r.end('ok');return}
+  if(q.url.split('?')[0]==='/ice'){   // سيرفرات الاتصال الصوتي: STUN + (اختياري) TURN من متغيرات البيئة TURN_URLS / TURN_USER / TURN_PASS
+    const l=[{urls:'stun:stun.l.google.com:19302'},{urls:'stun:stun1.l.google.com:19302'}],u=(process.env.TURN_URLS||'').split(',').map(x=>x.trim()).filter(Boolean);
+    if(u.length&&process.env.TURN_USER)l.push({urls:u,username:process.env.TURN_USER,credential:process.env.TURN_PASS||''});
+    r.writeHead(200,{'content-type':'application/json','access-control-allow-origin':'*','cache-control':'no-store'});r.end(JSON.stringify(l));return}
   fs.readFile(IDX,(e,d)=>{if(e){r.writeHead(404);return r.end('index.html missing')}
     r.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-cache'});r.end(d)})});
 const wss=new WebSocketServer({server:srv,maxPayload:8192});
@@ -78,11 +82,19 @@ function handle(p,m){
   if(m.t==='s'&&p.al){
     let{x,z,yw,pt,st}=m;if(![x,z,yw,pt].every(Number.isFinite))return;
     const y=Number.isFinite(m.y)?Math.max(0,Math.min(30,m.y)):0;
-    if(!p.free){const dt=Math.min((now-p.ls)/1000,.5),mx=dt*9.5+.4;let d=Math.hypot(x-p.x,z-p.z);if(d>mx){x=p.x+(x-p.x)*mx/d;z=p.z+(z-p.z)*mx/d;d=mx}
-      const mv=p.mv||(p.mv=[]);mv.push({t:now,d});while(mv.length&&now-mv[0].t>1000)mv.shift();
-      let sum=0;for(const q of mv)sum+=q.d;if(sum>12.5){x=p.x;z=p.z;mv.pop()}}
+    let fix=0;
+    if(!p.free){
+      // دلو سرعة: أقصى سرعة في اللعبة 6.3 م/ث، نسمح بـ7.6 مع تجميع حتى 4 متر (للتأخير). أي زيادة تتقصّ وتتراكم كمخالفة
+      const dt=Math.min((now-p.ls)/1000,1);p.tk=Math.min(4,(p.tk==null?4:p.tk)+dt*7.6);
+      p.vio=Math.max(0,(p.vio||0)-dt*1.5);
+      let d=Math.hypot(x-p.x,z-p.z);
+      if(d>p.tk){const k=p.tk/d;p.vio+=d-p.tk;x=p.x+(x-p.x)*k;z=p.z+(z-p.z)*k;d=p.tk}
+      p.tk-=d;
+      if(p.vio>3&&now-(p.fixT||0)>400){fix=1;p.vio=0;p.fixT=now}
+    }else p.tk=4;
     p.free=0;p.x=x;p.z=z;p.y=y;p.ls=now;
     const hs=p.hist||(p.hist=[]);hs.push({t:now,x,z});while(hs.length>2&&now-hs[0].t>1200)hs.shift();
+    if(fix)send(p,{t:'fix',x:+x.toFixed(2),z:+z.toFixed(2)});   // يرجّع الغشاش لمكانه الحقيقي
     bm(R,{t:'s',id:p.id,x:+x.toFixed(2),z:+z.toFixed(2),y:+y.toFixed(2),yw,pt,st:st|0},p);return}
   // أصوات اللاعب (طلقة/قفز/نزول/تعبئة): السيرفر يمرّرها للباقي بمكانه الحقيقي المعروف عنده
   if(m.t==='fx'&&p.al){

@@ -1,6 +1,7 @@
 // سيرفر اللعبة: يحسب الصحة والقتلات والوقت. يخدم index.html (اللعبة) ويستقبل اللاعبين عبر WebSocket
 const http=require('http'),fs=require('fs'),path=require('path'),{WebSocketServer}=require('ws');
 const WP={ak:{rpm:600,dmg:34,auto:1},ar:{rpm:650,dmg:28,auto:1},smg:{rpm:900,dmg:20,auto:1},snp:{rpm:45,dmg:100,auto:0},r1:{rpm:780,dmg:23,auto:1},r2:{rpm:560,dmg:36,auto:1}};
+const WM={ak:{mag:30,rl:2.4},ar:{mag:30,rl:2},smg:{mag:35,rl:1.8},snp:{mag:5,rl:2.6},r1:{mag:30,rl:1.9},r2:{mag:30,rl:2.4}};
 const IDX=path.join(__dirname,'index.html');
 const srv=http.createServer((q,r)=>{
   if(q.url==='/healthz'){r.end('ok');return}
@@ -70,20 +71,27 @@ function handle(p,m){
     if(R.teams&&!(R.pl.some(x=>x.s<PER)&&R.pl.some(x=>x.s>=PER)))return send(p,{t:'warn',m:'لازم يكون لاعب واحد على الأقل بكل فريق'});
     if(/^\w{1,12}$/.test(m.map))R.map=m.map;
     R.tm=Math.max(30,Math.min(600,+m.tm||R.tm||120));R.on=1;R.t0=now;
-    R.pl.forEach(x=>{x.hp=100;x.ld=0;x.al=1;x.k=0;x.d=0;x.free=1;x.lh=0;x.im=1;x.pm=1;x.rd=0});
+    R.pl.forEach(x=>{x.hp=100;x.ld=0;x.al=1;x.k=0;x.d=0;x.free=1;x.lh=0;x.im=1;x.pm=1;x.rd=0;x.am={};x.cr=0;x.rlw=0;x.mv=[]});
     bcast(R,{t:'start',map:R.map,tm:R.tm,teams:R.teams,pl:info(R)});
     R.timer=setTimeout(()=>endRound(R),R.tm*1000);return}
   if(!R.on||!p.im)return;
   if(m.t==='s'&&p.al){
     let{x,z,yw,pt,st}=m;if(![x,z,yw,pt].every(Number.isFinite))return;
     const y=Number.isFinite(m.y)?Math.max(0,Math.min(30,m.y)):0;
-    if(!p.free){const dt=Math.min((now-p.ls)/1000,.5),mx=dt*9+1.5,d=Math.hypot(x-p.x,z-p.z);if(d>mx){x=p.x+(x-p.x)*mx/d;z=p.z+(z-p.z)*mx/d}}
+    if(!p.free){const dt=Math.min((now-p.ls)/1000,.5),mx=dt*9.5+.4;let d=Math.hypot(x-p.x,z-p.z);if(d>mx){x=p.x+(x-p.x)*mx/d;z=p.z+(z-p.z)*mx/d;d=mx}
+      const mv=p.mv||(p.mv=[]);mv.push({t:now,d});while(mv.length&&now-mv[0].t>1000)mv.shift();
+      let sum=0;for(const q of mv)sum+=q.d;if(sum>12.5){x=p.x;z=p.z;mv.pop()}}
     p.free=0;p.x=x;p.z=z;p.y=y;p.ls=now;
     const hs=p.hist||(p.hist=[]);hs.push({t:now,x,z});while(hs.length>2&&now-hs[0].t>1200)hs.shift();
     bm(R,{t:'s',id:p.id,x:+x.toFixed(2),z:+z.toFixed(2),y:+y.toFixed(2),yw,pt,st:st|0},p);return}
   // أصوات اللاعب (طلقة/قفز/نزول/تعبئة): السيرفر يمرّرها للباقي بمكانه الحقيقي المعروف عنده
   if(m.t==='fx'&&p.al){
     if(!{shot:1,jump:1,land:1,reload:1}[m.k])return;
+    if(m.k==='shot'||m.k==='reload'){const w=WM[m.w]?m.w:'ar',Wm=WM[w],am=p.am||(p.am={});
+      if(m.k==='reload'){if(!p.rlw||now>=p.rlt){p.rlw=w;p.rlt=now+Wm.rl*850}}
+      else{if(p.rlw&&now>=p.rlt){am[p.rlw]=WM[p.rlw].mag;p.rlw=0}
+        const left=am[w]==null?Wm.mag:am[w];
+        if(!(p.rlw===w&&now<p.rlt)&&left>0){am[w]=left-1;p.cr=Math.min(10,(p.cr||0)+1)}}}
     const w=WP[m.w]?m.w:'ar',gap=m.k==='shot'?60000/WP[w].rpm*.5:120;
     p.fxl=p.fxl||{};if(now-(p.fxl[m.k]||0)<gap)return;p.fxl[m.k]=now;
     bm(R,{t:'fx',id:p.id,k:m.k,w,x:+p.x.toFixed(2),z:+p.z.toFixed(2),y:+(p.y||0).toFixed(2)},p);return}
@@ -97,12 +105,18 @@ function handle(p,m){
     // نرفض لو اللي ادّعاه العميل عن مكان الهدف بعيد عن مكانه الحقيقي وقتها
     if(Number.isFinite(m.tx)&&Number.isFinite(m.tz)&&Math.hypot(m.tx-gx,m.tz-gz)>3)return;
     const dist=Math.hypot(gx-p.x,gz-p.z);if(dist>150)return;
+    if(![m.hx,m.hy,m.hz,m.sx,m.sz].every(Number.isFinite))return;                 // لازم نقطة الإصابة ومكان الرامي
+    if(Math.hypot(m.sx-p.x,m.sz-p.z)>5)return;                                       // مكان الرامي غير منطقي
+    if(Math.hypot(m.hx-gx,m.hz-gz)>1.8)return;                                       // نقطة الإصابة لازم تكون على الهدف
+    const ty=tg.y||0;if(m.hy<ty-.4||m.hy>ty+2.4)return;                              // ارتفاعها ضمن جسمه
+    if(m.head&&m.hy<ty+.6)return;                                                    // الرأس ما يكون عند القدم
+    if((p.cr||0)<=0)return;p.cr--;                                                   // كل إصابة لازم لها طلقة (ذخيرة/تعبئة محسوبة)
     p.lh=now;const hd=m.head?1:0,
       dmg=W.dmg*(W.auto?Math.max(.6,1-Math.max(0,dist-35)/120):1)*(hd?2:1);
     tg.hp=hpNow(tg,now)-dmg;tg.ld=now;
     if(tg.hp<=0){tg.hp=0;tg.al=0;p.k++;tg.d++;
       send(tg,{t:'hp',hp:0});send(p,{t:'hm',head:hd,kill:1});bm(R,{t:'die',id:tg.id,by:p.id});
-      setTimeout(()=>{if(tg.R===R&&R.on&&tg.im){tg.al=1;tg.hp=100;tg.ld=0;tg.free=1}},3000)}
+      setTimeout(()=>{if(tg.R===R&&R.on&&tg.im){tg.al=1;tg.hp=100;tg.ld=0;tg.free=1;tg.am={};tg.cr=0;tg.rlw=0;tg.mv=[]}},3000)}
     else{send(tg,{t:'hp',hp:Math.round(tg.hp)});send(p,{t:'hm',head:hd,kill:0})}}
 }
 wss.on('connection',ws=>{

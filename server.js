@@ -37,6 +37,7 @@ function leave(p){const R=p.R;if(!R)return;out(R,p);p.R=null;R.pl=R.pl.filter(x=
   lobby(R)}
 function handle(p,m){
   const now=Date.now(),R=p.R;
+  if(m.t==='pg'){send(p,{t:'pg',c:m.c});return}
   if(m.t==='join'){
     if(R)return;p.n=cleanN(m.n)||'لاعب';p.a=cleanA(m.a);p.g=cleanG(m.g);
     let T;
@@ -48,6 +49,7 @@ function handle(p,m){
     send(p,{t:'joined',id:p.id});lobby(T);return}
   if(!R)return;
   // تغيير الصورة أو الاسم (يتحدث عند الكل في الغرفة)
+  if(m.t==='rtc'){if(!m.to||!m.d||typeof m.d!=='object')return;const tg=R.pl.find(x=>x.id===m.to);if(tg&&tg!==p)send(tg,{t:'rtc',from:p.id,d:m.d});return}
   if(m.t==='av'){p.a=cleanA(m.a);p.g=cleanG(m.g);if(!R.on)lobby(R);return}
   if(m.t==='nm'){const n=cleanN(m.n);if(n){p.n=n;if(!R.on)lobby(R)}return}
   // ينتقل لمربع فاضي (والصف يحدد الفريق)
@@ -77,6 +79,7 @@ function handle(p,m){
     const y=Number.isFinite(m.y)?Math.max(0,Math.min(30,m.y)):0;
     if(!p.free){const dt=Math.min((now-p.ls)/1000,.5),mx=dt*9+1.5,d=Math.hypot(x-p.x,z-p.z);if(d>mx){x=p.x+(x-p.x)*mx/d;z=p.z+(z-p.z)*mx/d}}
     p.free=0;p.x=x;p.z=z;p.y=y;p.ls=now;
+    const hs=p.hist||(p.hist=[]);hs.push({t:now,x,z});while(hs.length>2&&now-hs[0].t>1200)hs.shift();
     bm(R,{t:'s',id:p.id,x:+x.toFixed(2),z:+z.toFixed(2),y:+y.toFixed(2),yw,pt,st:st|0},p);return}
   // أصوات اللاعب (طلقة/قفز/نزول/تعبئة): السيرفر يمرّرها للباقي بمكانه الحقيقي المعروف عنده
   if(m.t==='fx'&&p.al){
@@ -88,7 +91,12 @@ function handle(p,m){
     const tg=R.pl.find(x=>x.id===m.id);if(!tg||tg===p||!tg.al||!tg.im)return;
     if(R.teams&&tg.t===p.t)return;
     const W=WP[m.w]||WP.ar;if(now-p.lh<60000/W.rpm*.7)return;
-    const dist=Math.hypot(tg.x-p.x,tg.z-p.z);if(dist>150)return;
+    // تعويض التأخير: نرجّع مكان الهدف للوقت اللي كان الرامي يشوفه (بنق + تأخير العرض)
+    const lt=Math.max(0,Math.min(500,+m.lt||0)),T=now-lt,hs=tg.hist||[];let gx=tg.x,gz=tg.z;
+    if(hs.length){if(T<=hs[0].t){gx=hs[0].x;gz=hs[0].z}else for(let i=hs.length-1;i>=0;i--){if(hs[i].t<=T){const a=hs[i],b=hs[i+1];if(b){const f=(T-a.t)/Math.max(1,b.t-a.t);gx=a.x+(b.x-a.x)*f;gz=a.z+(b.z-a.z)*f}else{gx=a.x;gz=a.z}break}}}
+    // نرفض لو اللي ادّعاه العميل عن مكان الهدف بعيد عن مكانه الحقيقي وقتها
+    if(Number.isFinite(m.tx)&&Number.isFinite(m.tz)&&Math.hypot(m.tx-gx,m.tz-gz)>3)return;
+    const dist=Math.hypot(gx-p.x,gz-p.z);if(dist>150)return;
     p.lh=now;const hd=m.head?1:0,
       dmg=W.dmg*(W.auto?Math.max(.6,1-Math.max(0,dist-35)/120):1)*(hd?2:1);
     tg.hp=hpNow(tg,now)-dmg;tg.ld=now;
@@ -100,7 +108,7 @@ function handle(p,m){
 wss.on('connection',ws=>{
   const p={id:'p'+nid++,ws,n:'لاعب',t:0,x:0,z:-300,hp:100,ld:0,al:1,k:0,d:0,lh:0,ls:Date.now(),free:1,R:null,mc:0,live:1,rd:0,im:0,pm:0};
   ws.on('pong',()=>{p.live=1});
-  ws.on('message',raw=>{if(++p.mc>60)return;let m;try{m=JSON.parse(raw)}catch(e){return}if(m&&typeof m==='object')handle(p,m)});
+  ws.on('message',raw=>{if(++p.mc>200)return;let m;try{m=JSON.parse(raw)}catch(e){return}if(m&&typeof m==='object')handle(p,m)});
   ws.on('close',()=>leave(p));ws.on('error',()=>{});
 });
 setInterval(()=>wss.clients.forEach(ws=>{}),1e9).unref();

@@ -142,6 +142,19 @@ body.onl .pn [data-t="w"]{display:none!important}
 @keyframes tin{from{opacity:0;transform:translateX(-14px)}to{opacity:1;transform:none}}
 #xt{right:calc(env(safe-area-inset-right,0px) + 12px);top:calc(env(safe-area-inset-top,0px) + 10px);height:34px;padding:0 12px;border-radius:9px;border-color:var(--red);font-size:13px;z-index:25}
 #xt.h{display:none}
+/* ===== تعديل شكل الغرفة: ما يغطي زر الإعدادات، والمربعات تاخذ مكانها بالنص ===== */
+.lbt{margin-left:48px;flex:none}
+.lbt .chip.rc{cursor:pointer;pointer-events:auto;border-bottom-color:var(--amber);font-size:17px;color:#fff}
+.lbm{flex:1;min-height:0;display:flex;align-items:center;gap:8px}
+.lb .sqs{flex:1;min-width:0;width:auto;--tw:clamp(34px,min(calc((100vh - 276px)/2),16vw),92px)}
+.lb .lbl{width:112px;flex:none}
+.lb .mp{width:130px;flex:none}
+.lb .mp canvas{width:130px;height:66px}
+.lb .lbc{flex:none;align-self:center;width:260px;max-width:100%}
+#avp .bx{max-width:96vw}
+#avp .nr{display:flex;gap:8px;align-items:center;margin:0 0 10px}
+#avp .nr input{flex:1;min-width:0;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:800 14px "Tajawal",system-ui,sans-serif;text-align:center;user-select:text;-webkit-user-select:text}
+#avp .nr span{font-size:12px;color:var(--mute);white-space:nowrap}
 </style>
 </head>
 <body>
@@ -306,17 +319,27 @@ function avInit(){if(document.getElementById('avd'))return;const d=document.crea
 function avSVG(i,g){avInit();i=i>=0&&i<AVN?i|0:0;const G=typeof g==='string'&&/^data:image\/jpeg;base64,[A-Za-z0-9+\/=]+$/.test(g);return '<svg class="avi" viewBox="0 0 64 64">'+(G?'<image href="'+g+'" width="64" height="64" preserveAspectRatio="xMidYMid slice"/>':'<rect width="64" height="64" fill="url(#ab'+i+')"/>'+AVS[i])+'<rect width="64" height="64" fill="url(#avv)"/><path d="M0 0H64V24Q32 36 0 22Z" fill="url(#avg)"/><rect x="1" y="1" width="62" height="62" fill="none" stroke="url(#avr)" stroke-width="2"/></svg>'}
 const GV=()=>{try{return localStorage.getItem('rngG')||''}catch(e){return ''}};
 const AV0=()=>{try{return Math.max(0,Math.min(AVN-1,+localStorage.getItem('rngA')||0))}catch(e){return 0}};
+const inLob=()=>ph==0&&pl.length&&!q('lb').classList.contains('h');
+function setName(n){n=String(n||'').replace(/[<>&"']/g,'').trim().slice(0,12);if(!n)return;
+  try{localStorage.setItem('rngN',n)}catch(e){}const u=q('unm');if(u)u.value=n;
+  const m=pl.find(p=>p.id===myid);if(m)m.n=n;snd({t:'nm',n});if(inLob())lob()}
+N.setName=setName;
 function avPrev(){const e=q('uav');if(e)e.innerHTML=avSVG(AV0(),GV())}
 function avFile(){const f=document.createElement('input');f.type='file';f.accept='image/*';
   f.onchange=()=>{const fl=f.files&&f.files[0];if(!fl)return;const u=URL.createObjectURL(fl),im=new Image();
     im.onload=()=>{const c=document.createElement('canvas');c.width=c.height=48;const g=c.getContext('2d'),m=Math.min(im.width,im.height);
       g.drawImage(im,(im.width-m)/2,(im.height-m)/2,m,m,0,0,48,48);URL.revokeObjectURL(u);
       let d=c.toDataURL('image/jpeg',.7);if(d.length>5800)d=c.toDataURL('image/jpeg',.4);if(d.length>5800)return toast('الصورة كبيرة وما انحفظت',1);
-      try{localStorage.setItem('rngG',d)}catch(e){}if(me)me.g=d;snd({t:'av',a:AV0(),g:d});avPrev();const b=q('avp');b&&b.classList.remove('on')};
+      try{localStorage.setItem('rngG',d)}catch(e){}const m0=pl.find(p=>p.id===myid);if(m0){m0.g=d;m0.a=AV0()}snd({t:'av',a:AV0(),g:d});avPrev();const b=q('avp');b&&b.classList.remove('on');if(inLob())lob()};
     im.onerror=()=>{URL.revokeObjectURL(u);toast('تعذر فتح الصورة',1)};im.src=u};f.click()}
 function avOpen(){let b=q('avp');if(!b){b=document.createElement('div');b.id='avp';document.body.appendChild(b);
-  b.onclick=e=>{if(e.target.closest('#avgal')){avFile();return}const k=e.target.closest('button');if(k){const a=+k.dataset.a;try{localStorage.setItem('rngA',a);localStorage.removeItem('rngG')}catch(x){}if(me){me.a=a;me.g=''}snd({t:'av',a,g:''});avPrev()}b.classList.remove('on')}}
-  const cur=GV()?-1:AV0();b.innerHTML='<div class="bx"><div class="gr">'+AVS.map((_,i)=>'<button data-a="'+i+'"'+(i===cur?' class="on"':'')+'>'+avSVG(i)+'</button>').join('')+'</div><button class="gal" id="avgal">📷 من المعرض</button></div>';b.classList.add('on')}
+  b.onclick=e=>{if(e.target.closest('#avgal')){avFile();return}if(e.target.closest('.nr'))return;const k=e.target.closest('.gr button');
+    if(k){const a=+k.dataset.a;try{localStorage.setItem('rngA',a);localStorage.removeItem('rngG')}catch(x){}const m0=pl.find(p=>p.id===myid);if(m0){m0.a=a;m0.g=''}snd({t:'av',a,g:''});avPrev();b.classList.remove('on');if(inLob())lob();return}
+    if(e.target===b)b.classList.remove('on')}}
+  const cur=GV()?-1:AV0(),nmv=esc(localStorage.getItem('rngN')||(pl.find(p=>p.id===myid)||{}).n||'');
+  b.innerHTML='<div class="bx"><div class="nr"><span>اسمك</span><input id="avn" maxlength="12" value="'+nmv+'" placeholder="اكتب اسمك"></div><div class="gr">'+AVS.map((_,i)=>'<button data-a="'+i+'"'+(i===cur?' class="on"':'')+'>'+avSVG(i)+'</button>').join('')+'</div><button class="gal" id="avgal">📷 من المعرض</button></div>';
+  const ni=q('avn');ni.onchange=()=>setName(ni.value);ni.onkeydown=e=>{if(e.key==='Enter'){setName(ni.value);ni.blur()}};
+  b.classList.add('on')}
 N.av=avOpen;
 function lob(){ph=0;q('ov').classList.add('h');
   const T=N.teams,host=isH(),oth=pl.filter(p=>p.id!==hostId),rd=oth.filter(p=>p.r).length,all=oth.length>0&&rd===oth.length,mm=pl.find(p=>p.id===myid)||{},MP=MAPS[lmap]||{n:lmap};
@@ -327,14 +350,15 @@ function lob(){ph=0;q('ov').classList.add('h');
     return '<div class="sq'+(mine?' me':'')+(host&&!mine?' kk':'')+(arm?' arm':'')+'" data-s="'+i+'" data-id="'+esc(p.id)+'" style="--tc:'+tc+'"><div class="nm">'+esc(p.n)+'</div><div class="pic">'+avSVG(p.a,p.g)+(hs?'<i class="bd l">★</i>':ok?'<i class="bd">✓</i>':'')+(mine?'<i class="bd ed">✎</i>':'')+'</div><div class="st'+(ok&&!arm?' ok':'')+'">'+(arm?'اضغط للطرد':hs?'ليدر':ok?'مستعد':'غير مستعد')+'</div></div>'};
   const rw=r=>'<div class="rw">'+Array.from({length:PER},(_,k)=>cell(r*PER+k)).join('')+'</div>';
   const sq=rw(0)+(T?'<div class="vs"><b>VS</b></div>':'')+rw(1);
-  const top='<div class="lbt"><div class="chip">'+esc(code)+'<small>الغرفة</small></div><div class="chip t'+(host?' tp':'')+'" id="ntm">'+fmt(ltm)+'<small>الوقت'+(host?' ✎':'')+'</small></div><div class="chip">'+(T?'فريقين':'فردي')+'<small>الطور</small></div><div class="chip">'+pl.length+'/'+MAXP+'<small>اللاعبين</small></div></div>';
+  const top='<div class="lbt"><div class="chip rc" id="nrc">'+esc(code)+'<small>الغرفة ⧉</small></div><div class="chip t'+(host?' tp':'')+'" id="ntm">'+fmt(ltm)+'<small>الوقت'+(host?' ✎':'')+'</small></div><div class="chip">'+(T?'فريقين':'فردي')+'<small>الطور</small></div><div class="chip">'+pl.length+'/'+MAXP+'<small>اللاعبين</small></div></div>';
   const left='<div class="lbl"><button class="lbtn r" id="nx">خروج</button>'+(host?'<button class="lbtn" id="nm">الطور: '+(T?'فريقين':'كل واحد لنفسه')+'</button>':'')+'</div>';
   let ctr;
   if(lon)ctr='<button class="go" disabled>الجولة شغالة...</button><p>انتظر لين تخلص وبعدها استعد</p>';
   else if(host)ctr='<button class="go" id="ns"'+(all?'':' disabled')+'>ابدأ</button><p>'+(!oth.length?'تحتاج لاعب ثاني على الأقل':all?'الكل مستعد':'مستعدين '+rd+'/'+oth.length+' — لازم الكل يستعد')+'</p>';
   else ctr='<button class="go'+(mm.r?' alt':'')+'" id="nrd">'+(mm.r?'إلغاء الاستعداد':'مستعد ✓')+'</button><p>'+(mm.r?'ننتظر الليدر يبدأ...':'اضغط مستعد عشان الليدر يقدر يبدأ')+'</p>';
   const mp='<div class="mp"><canvas id="mpc" width="150" height="76"></canvas><b>'+esc(MP.n)+'</b>'+(host&&Object.keys(MAPS).length>1?'<button class="lbtn" id="nmp">غيّر الخريطة</button>':'')+'</div>';
-  q('lb').innerHTML=top+'<div class="sqs'+(T?'':' ffa')+'">'+sq+'</div><p id="nerr"></p><div class="lbb">'+left+'<div class="lbc">'+ctr+'</div>'+mp+'</div>';
+  q('lb').innerHTML=top+'<div class="lbm">'+left+'<div class="sqs'+(T?'':' ffa')+'">'+sq+'</div>'+mp+'</div><p id="nerr"></p><div class="lbc">'+ctr+'</div>';
+  {const rc=q('nrc');if(rc)rc.onclick=()=>{try{navigator.clipboard.writeText(code)}catch(e){}const sm=rc.querySelector('small');if(sm){sm.textContent='اننسخ ✓';setTimeout(()=>{if(sm.isConnected)sm.textContent='الغرفة ⧉'},1400)}}}
   q('nx').onclick=()=>{N.leave();menu()};
   const sg=q('lb').querySelector('.sqs');sg.onclick=e=>{const c=e.target.closest('.sq');if(!c)return;const id=c.dataset.id;if(id&&id===myid){kickArm='';avOpen();return}
     if(!id){kickArm='';snd({t:'slot',s:+c.dataset.s});return}
@@ -391,7 +415,7 @@ function setOnl(v){document.body.classList.toggle('onl',!!v);
   {const bb=tb.querySelector('[data-t="b"]'),hl=q('hbL');let ht=0;   // ضغطة مطولة 6 ثواني على "أساسي" تظهر/تخفي خيار حدود الإصابة
    bb.addEventListener('pointerdown',()=>{clearTimeout(ht);ht=setTimeout(()=>{const on=hl.style.display==='none';hl.style.display=on?'':'none';toast(on?'ظهر خيار حدود الإصابة':'انخفى خيار حدود الإصابة')},6000)});
    ['pointerup','pointerleave','pointercancel'].forEach(ev=>bb.addEventListener(ev,()=>clearTimeout(ht)));tb.addEventListener('contextmenu',e=>e.preventDefault())}
-  const nm=q('unm');try{nm.value=localStorage.getItem('rngN')||''}catch(e){}nm.onchange=()=>{try{localStorage.setItem('rngN',nm.value.trim().slice(0,12))}catch(e){}}})();
+  const nm=q('unm');try{nm.value=localStorage.getItem('rngN')||''}catch(e){}nm.onchange=()=>{const v=nm.value.trim().slice(0,12);try{localStorage.setItem('rngN',v)}catch(e){}if(v)setName(v)}})();
 function board(m){
   playing=0;fire=0;q('fire').classList.remove('on');ph=2;clearInterval(iv);q('xt').classList.add('h');q('pn').classList.add('h');
   const rows=m.rows.slice().sort((a,b)=>b.k-a.k||a.d-b.d),mt=(pl.find(p=>p.id===myid)||me||{}).t;

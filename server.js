@@ -8,17 +8,21 @@ const srv=http.createServer((q,r)=>{
     r.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-cache'});r.end(d)})});
 const wss=new WebSocketServer({server:srv,maxPayload:2048});
 const rooms=new Map();let nid=1;
-// p.rd = جاهز في الغرفة | p.im = داخل الجولة الشغالة | p.pm = شارك في الجولة (للنتائج)
+const MAXP=8,PER=MAXP/2;   // 4 فوق + 4 تحت: الصف الأول فريق 0 والثاني فريق 1
+function pickSlot(R){const used=new Set(R.pl.map(x=>x.s)),row=r=>{for(let i=r*PER;i<(r+1)*PER;i++)if(!used.has(i))return i;return -1};
+  if(R.teams){const c0=R.pl.filter(x=>x.s<PER).length,f=c0<=R.pl.length-c0?0:1,s=row(f);return s>=0?s:row(1-f)}
+  const s=row(0);return s>=0?s:row(1)}
+// p.rd = مستعد في الغرفة | p.im = داخل الجولة الشغالة | p.pm = شارك في الجولة (للنتائج)
 const send=(p,m)=>{if(p.ws.readyState===1)p.ws.send(JSON.stringify(m))};
 const bcast=(R,m,ex)=>R.pl.forEach(p=>p!==ex&&send(p,m));          // كل اللي في الغرفة
 const bm=(R,m,ex)=>R.pl.forEach(p=>p.im&&p!==ex&&send(p,m));        // بس اللي داخل القيم
 const act=R=>R.pl.filter(x=>x.im);
-const info=R=>R.pl.map(p=>({id:p.id,n:p.n,t:p.t,r:p.rd?1:0}));
+const info=R=>R.pl.map(p=>({id:p.id,n:p.n,t:p.t,s:p.s,r:p.rd?1:0}));
 const lobby=R=>bcast(R,{t:'lobby',pl:info(R),teams:R.teams,host:R.pl[0].id,code:R.code,map:R.map,tm:R.tm,on:R.on});
 const hpNow=(p,t)=>Math.min(100,p.hp+25*Math.max(0,(t-p.ld-5000)/1000));
 function endRound(R){if(!R.on)return;R.on=0;clearTimeout(R.timer);
   const m={t:'end',teams:R.teams,rows:R.pl.filter(p=>p.pm).map(p=>({id:p.id,n:p.n,t:p.t,k:p.k,d:p.d}))};
-  R.pl.forEach(p=>{if(p.im)send(p,m);p.im=0;p.pm=0;p.rd=0});   // الكل يرجع للغرفة وكل واحد لازم يجهز من جديد
+  R.pl.forEach(p=>{if(p.im)send(p,m);p.im=0;p.pm=0;p.rd=0});   // الكل يرجع للغرفة وكل واحد لازم يستعد من جديد
   lobby(R)}
 // لاعب طلع من الجولة (خروج للغرفة أو انقطع): نبلّغ اللي داخل القيم، وإذا ما بقي إلا واحد تنتهي بعد 3 ثواني
 function out(R,p){if(!R.on||!p.im)return;p.im=0;p.rd=0;
@@ -34,13 +38,16 @@ function handle(p,m){
     if(R)return;p.n=String(m.n||'لاعب').replace(/[<>&"']/g,'').slice(0,12)||'لاعب';
     let T;
     if(m.code){T=rooms.get(String(m.code));if(!T)return send(p,{t:'err',m:'الغرفة غير موجودة'});
-      if(T.pl.length>=6||T.on)return send(p,{t:'err',m:'الغرفة ممتلئة أو بدأت اللعب'})}
+      if(T.pl.length>=MAXP||T.on)return send(p,{t:'err',m:'الغرفة ممتلئة أو بدأت اللعب'})}
     else{let c;do{c=String(1000+Math.floor(Math.random()*9000))}while(rooms.has(c));
       T={code:c,pl:[],teams:1,map:'train',on:0,tm:120,timer:null,t0:0};rooms.set(c,T)}
-    const a=T.pl.filter(x=>!x.t).length;p.t=a>T.pl.length-a?1:0;p.rd=0;p.im=0;p.pm=0;p.R=T;T.pl.push(p);
+    p.s=pickSlot(T);p.t=p.s<PER?0:1;p.rd=0;p.im=0;p.pm=0;p.R=T;T.pl.push(p);
     send(p,{t:'joined',id:p.id});lobby(T);return}
   if(!R)return;
-  if(m.t==='team'&&!R.on){p.t^=1;lobby(R);return}
+  // ينتقل لمربع فاضي (والصف يحدد الفريق)
+  if(m.t==='slot'&&!R.on){if(!Number.isInteger(m.s)||m.s<0||m.s>=MAXP||R.pl.some(x=>x.s===m.s))return;p.s=m.s;p.t=m.s<PER?0:1;lobby(R);return}
+  // الليدر يطرد لاعب (مو نفسه) إذا هو مو داخل جولة شغالة
+  if(m.t==='kick'&&R.pl[0]===p){const tg=R.pl.find(x=>x.id===m.id);if(!tg||tg===p||(R.on&&tg.im))return;send(tg,{t:'kicked'});leave(tg);try{tg.ws.close()}catch(e){}return}
   if(m.t==='mode'&&!R.on&&R.pl[0]===p){R.teams^=1;lobby(R);return}
   if(m.t==='ready'&&!R.on&&R.pl[0]!==p){p.rd=p.rd?0:1;lobby(R);return}
   if(m.t==='cfg'&&!R.on&&R.pl[0]===p){
@@ -51,7 +58,8 @@ function handle(p,m){
   if(m.t==='quit'){if(R.on&&p.im){out(R,p);lobby(R)}return}
   if(m.t==='go'&&R.pl[0]===p&&!R.on){
     if(R.pl.length<2)return send(p,{t:'warn',m:'تحتاج لاعبين اثنين على الأقل'});
-    if(R.pl.some(x=>x!==p&&!x.rd))return send(p,{t:'warn',m:'لازم كل اللاعبين يضغطون جاهز'});
+    if(R.pl.some(x=>x!==p&&!x.rd))return send(p,{t:'warn',m:'لازم كل اللاعبين يضغطون مستعد'});
+    if(R.teams&&!(R.pl.some(x=>x.s<PER)&&R.pl.some(x=>x.s>=PER)))return send(p,{t:'warn',m:'لازم يكون لاعب واحد على الأقل بكل فريق'});
     if(/^\w{1,12}$/.test(m.map))R.map=m.map;
     R.tm=Math.max(30,Math.min(600,+m.tm||R.tm||120));R.on=1;R.t0=now;
     R.pl.forEach(x=>{x.hp=100;x.ld=0;x.al=1;x.k=0;x.d=0;x.free=1;x.lh=0;x.im=1;x.pm=1;x.rd=0});

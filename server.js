@@ -1,5 +1,5 @@
 // سيرفر اللعبة: يحسب الصحة والقتلات والوقت. يخدم index.html (اللعبة) ويستقبل اللاعبين عبر WebSocket
-const http=require('http'),fs=require('fs'),path=require('path'),{WebSocketServer}=require('ws');
+const http=require('http'),fs=require('fs'),path=require('path'),crypto=require('crypto'),{WebSocketServer}=require('ws');
 const WP={ak:{rpm:600,dmg:34,auto:1},ar:{rpm:650,dmg:28,auto:1},smg:{rpm:900,dmg:20,auto:1},snp:{rpm:45,dmg:100,auto:0},r1:{rpm:780,dmg:23,auto:1},r2:{rpm:560,dmg:36,auto:1}};
 const WM={ak:{mag:30,rl:2.4},ar:{mag:30,rl:2},smg:{mag:35,rl:1.8},snp:{mag:5,rl:2.6},r1:{mag:30,rl:1.9},r2:{mag:30,rl:2.4}};
 const IDX=path.join(__dirname,'index.html');
@@ -14,6 +14,8 @@ const srv=http.createServer((q,r)=>{
 const wss=new WebSocketServer({server:srv,maxPayload:8192});
 const rooms=new Map();let nid=1;
 const cleanN=s=>String(s||'').replace(/[<>&"']/g,'').trim().slice(0,12);
+const SKINS=['Swat','Worker','Farmer'];
+const cleanS=k=>SKINS.includes(k)?k:'';   // سكن مسموح فقط (القائمة نفسها بالعميل skin_data.gd)
 const cleanA=a=>Number.isInteger(a)&&a>=0&&a<12?a:0;
 const cleanG=g=>typeof g==='string'&&g.length<=6000&&/^data:image\/jpeg;base64,[A-Za-z0-9+\/=]+$/.test(g)?g:'';
 const MAXP=8,PER=MAXP/2;   // 4 فوق + 4 تحت: الصف الأول فريق 0 والثاني فريق 1
@@ -25,10 +27,50 @@ const send=(p,m)=>{if(p.ws.readyState===1)p.ws.send(JSON.stringify(m))};
 const bcast=(R,m,ex)=>R.pl.forEach(p=>p!==ex&&send(p,m));          // كل اللي في الغرفة
 const bm=(R,m,ex)=>R.pl.forEach(p=>p.im&&p!==ex&&send(p,m));        // بس اللي داخل القيم
 const act=R=>R.pl.filter(x=>x.im);
-const info=R=>R.pl.map(p=>({id:p.id,n:p.n,t:p.t,s:p.s,r:p.rd?1:0,a:p.a|0,g:p.g||''}));
+const info=R=>R.pl.map(p=>({id:p.id,n:p.n,t:p.t,s:p.s,r:p.rd?1:0,a:p.a|0,g:p.g||'',sk:p.sk||''}));
+// ===== تخزين إحصائيات اللاعبين: Upstash Redis المجاني (لو UPSTASH_REDIS_REST_URL و UPSTASH_REDIS_REST_TOKEN موجودين) وإلا ملف JSON: قتلات / موتات / جولات / فوز، مربوطة بمعرّف سري ينشئه الجهاز ويرسله uid
+// المفتاح المحفوظ هو sha256(uid) فلو تسرّب الملف ما ينكشف المعرّف نفسه. على Render المجاني الملفات تضيع مع كل نشر،
+// فاربط قرص دائم وحط مساره في DATA_DIR (مثلاً /var/data)
+const DATA_DIR=process.env.DATA_DIR||path.join(__dirname,'data'),DB_FILE=path.join(DATA_DIR,'players.json'),MAXDB=5000;
+const RURL=(process.env.UPSTASH_REDIS_REST_URL||'').replace(/\/$/,''),RTOK=process.env.UPSTASH_REDIS_REST_TOKEN||'',REMOTE=!!(RURL&&RTOK);
+async function rcmd(a){const r=await fetch(RURL,{method:'POST',headers:{authorization:'Bearer '+RTOK,'content-type':'application/json'},body:JSON.stringify(a),signal:AbortSignal.timeout(5000)});
+  if(!r.ok)throw new Error('redis '+r.status);const j=await r.json();if(j.error)throw new Error(j.error);return j.result}
+const retry=new Set();   // سجلات فشل حفظها (انقطاع مؤقت): نعيد المحاولة كل 30 ثانية
+function rsave(k){retry.delete(k);const r=DB[k];if(!r)return;rcmd(['SET','p:'+k,JSON.stringify(r)]).catch(e=>{console.error('redis save',e.message);retry.add(k)})}
+setInterval(()=>{for(const k of[...retry])rsave(k)},30000).unref();
+// تحميل سجل اللاعب من Redis عند دخوله (لو فشل التحميل ما نكتب فوق سجله القديم)
+async function loadRec(p){if(!REMOTE||!p.uk||DB[p.uk])return;
+  try{const v=await rcmd(['GET','p:'+p.uk]);if(DB[p.uk])return;let o=null;try{o=v?JSON.parse(v):null}catch(e){}
+    DB[p.uk]=o&&typeof o==='object'?o:{n:'',k:0,d:0,r:0,w:0,t:Date.now()}}
+  catch(e){console.error('redis load',e.message)}}
+let DB={};if(!REMOTE)try{DB=JSON.parse(fs.readFileSync(DB_FILE,'utf8'))}catch(e){}
+if(!DB||typeof DB!=='object'||Array.isArray(DB))DB={};
+let dirty=0,saveT=null;
+function flush(){if(!dirty)return;dirty=0;
+  try{fs.mkdirSync(DATA_DIR,{recursive:true});const tmp=DB_FILE+'.tmp';fs.writeFileSync(tmp,JSON.stringify(DB));fs.renameSync(tmp,DB_FILE)}   // كتابة ملف مؤقت ثم استبدال: ما يتخرب الملف لو انقطع التيار
+  catch(e){console.error('save failed',e.message);dirty=1}}
+function touchDB(){dirty=1;if(!saveT)saveT=setTimeout(()=>{saveT=null;flush()},3000)}
+for(const sg of['SIGTERM','SIGINT'])process.on(sg,()=>{flush();process.exit(0)});
+const cleanU=u=>typeof u==='string'&&/^[a-f0-9]{32}$/.test(u)?crypto.createHash('sha256').update(u).digest('hex').slice(0,32):'';
+function rec(p){if(!p.uk)return null;let r=DB[p.uk];
+  if(!r){if(REMOTE)return null;   // مع Redis ما ننشئ سجل جديد هنا (ينشأ بعد التحميل) حتى لا نكتب فوق القديم
+    const ks=Object.keys(DB);
+    if(ks.length>=MAXDB){let o=ks[0];for(const k of ks)if(DB[k].t<DB[o].t)o=k;delete DB[o]}   // ممتلئ: نحذف الأقدم نشاطاً
+    r=DB[p.uk]={n:'',k:0,d:0,r:0,w:0,t:Date.now()}}
+  return r}
+const stat=p=>{if(!p.uk)return null;const r=DB[p.uk];return r?{k:r.k,d:r.d,r:r.r,w:r.w}:{k:0,d:0,r:0,w:0}};
+const sendStats=p=>{const s=stat(p);if(s)send(p,{t:'stats',s})};
+function addRound(p,win){const r=rec(p);if(!r)return;r.n=p.n;
+  r.k=Math.min(1e9,r.k+(p.k|0));r.d=Math.min(1e9,r.d+(p.d|0));r.r=Math.min(1e9,r.r+1);if(win)r.w=Math.min(1e9,r.w+1);r.t=Date.now();if(REMOTE)rsave(p.uk);else touchDB()}
+// نهاية جولة: لازم لاعبين اثنين أو أكثر. الفوز = أعلى فريق بالقتلات (فريقين) أو أعلى لاعب منفرد (فردي)، والتعادل بدون فائز
+function recordRound(R,list){if(list.length<2)return;const win=new Set();
+  if(R.teams){const s=[0,0];list.forEach(p=>{s[p.t]+=p.k|0});if(s[0]!==s[1]){const wt=s[0]>s[1]?0:1;list.forEach(p=>{if(p.t===wt)win.add(p)})}}
+  else{const mx=Math.max(...list.map(p=>p.k|0)),top=list.filter(p=>(p.k|0)===mx);if(mx>0&&top.length===1)win.add(top[0])}
+  list.forEach(p=>{addRound(p,win.has(p));sendStats(p)})}
 const lobby=R=>bcast(R,{t:'lobby',pl:info(R),teams:R.teams,host:R.pl[0].id,code:R.code,map:R.map,tm:R.tm,on:R.on});
 const hpNow=(p,t)=>Math.min(100,p.hp+25*Math.max(0,(t-p.ld-5000)/1000));
 function endRound(R){if(!R.on)return;R.on=0;clearTimeout(R.timer);
+  recordRound(R,R.pl.filter(p=>p.pm));
   const m={t:'end',teams:R.teams,rows:R.pl.filter(p=>p.pm).map(p=>({id:p.id,n:p.n,t:p.t,k:p.k,d:p.d,a:p.a|0,g:p.g||''}))};
   R.pl.forEach(p=>{if(p.im)send(p,m);p.im=0;p.pm=0;p.rd=0});   // الكل يرجع للغرفة وكل واحد لازم يستعد من جديد
   lobby(R)}
@@ -37,25 +79,27 @@ function out(R,p){if(!R.on||!p.im)return;p.im=0;p.rd=0;
   const rem=act(R).length,last=rem<2?1:0;
   bm(R,{t:'left',id:p.id,n:p.n,rem,last});
   if(last){const t0=R.t0;setTimeout(()=>{if(R.on&&R.t0===t0&&act(R).length<2)endRound(R)},3000)}}
-function leave(p){const R=p.R;if(!R)return;out(R,p);p.R=null;R.pl=R.pl.filter(x=>x!==p);
+function leave(p){const R=p.R;if(!R)return;if(R.on&&p.pm){addRound(p,false);p.pm=0}out(R,p);p.R=null;R.pl=R.pl.filter(x=>x!==p);
   if(!R.pl.length){clearTimeout(R.timer);R.on=0;rooms.delete(R.code);return}
   lobby(R)}
 function handle(p,m){
   const now=Date.now(),R=p.R;
   if(m.t==='pg'){send(p,{t:'pg',c:m.c});return}
   if(m.t==='join'){
-    if(R)return;p.n=cleanN(m.n)||'لاعب';p.a=cleanA(m.a);p.g=cleanG(m.g);
+    if(R)return;p.n=cleanN(m.n)||'لاعب';p.a=cleanA(m.a);p.g=cleanG(m.g);p.sk=cleanS(m.sk);p.uk=cleanU(m.uid);
     let T;
     if(m.code){T=rooms.get(String(m.code));if(!T)return send(p,{t:'err',m:'الغرفة غير موجودة'});
       if(T.pl.length>=MAXP||T.on)return send(p,{t:'err',m:'الغرفة ممتلئة أو بدأت اللعب'})}
     else{let c;do{c=String(1000+Math.floor(Math.random()*9000))}while(rooms.has(c));
       T={code:c,pl:[],teams:1,map:'train',on:0,tm:120,timer:null,t0:0};rooms.set(c,T)}
     p.s=pickSlot(T);p.t=p.s<PER?0:1;p.rd=0;p.im=0;p.pm=0;p.R=T;T.pl.push(p);
-    send(p,{t:'joined',id:p.id});lobby(T);return}
+    send(p,{t:'joined',id:p.id});lobby(T);
+    if(REMOTE)loadRec(p).then(()=>{if(p.R)sendStats(p)});else sendStats(p);return}
   if(!R)return;
   // تغيير الصورة أو الاسم (يتحدث عند الكل في الغرفة)
   if(m.t==='rtc'){if(!m.to||!m.d||typeof m.d!=='object')return;const tg=R.pl.find(x=>x.id===m.to);if(tg&&tg!==p)send(tg,{t:'rtc',from:p.id,d:m.d});return}
   if(m.t==='av'){p.a=cleanA(m.a);p.g=cleanG(m.g);if(!R.on)lobby(R);return}
+  if(m.t==='sk'){p.sk=cleanS(m.sk);if(!R.on)lobby(R);return}   // تغيير السكن (يظهر عند الباقين بالجولة الجاية)
   if(m.t==='nm'){const n=cleanN(m.n);if(n){p.n=n;if(!R.on)lobby(R)}return}
   // ينتقل لمربع فاضي (والصف يحدد الفريق)
   if(m.t==='slot'&&!R.on){if(!Number.isInteger(m.s)||m.s<0||m.s>=MAXP||R.pl.some(x=>x.s===m.s))return;p.s=m.s;p.t=m.s<PER?0:1;lobby(R);return}

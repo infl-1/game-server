@@ -3,6 +3,23 @@ const http=require('http'),fs=require('fs'),path=require('path'),crypto=require(
 // أسلحة واقعية: كل سلاح له ضرر ومدى ومعدل إطلاق وتعبئة مختلفة (مطابقة لـ weapons.gd)
 // dmg ضرر الصدر | r0 أول مسافة يبدأ عندها نقص الضرر | r1 المسافة اللي يوصل عندها لأقل ضرر | mn نسبة الضرر المتبقية عند r1 وما بعدها
 // hs مضاعف الرأس | lm مضاعف اليد والرجل | البطن 0.92 لكل الأسلحة
+// ===== تصليحات أمنية (v88) =====
+// كل بحث بجدول بمفتاح جاي من العميل لازم يمر من has(): بدونها 'constructor' و'__proto__' و'toString' تعدّي وتخرّب الحسابات أو تطيّح السيرفر
+const has=(o,k)=>typeof k==='string'&&Object.prototype.hasOwnProperty.call(o,k);
+const FXK=['shot','jump','land','reload'];
+const MOVE_WALLS=process.env.MOVE_WALLS!=='0';          // رفض الحركة عبر الجدران (عطّله MOVE_WALLS=0 لو حصل رجوع للخلف بالغلط)
+const MAXROOMS=+process.env.MAXROOMS||300,MAXCONN_IP=+process.env.MAXCONN_IP||100,MAXJOIN_IP=+process.env.MAXJOIN_IP||60;   // لكل IP: اتصالات متزامنة | انضمامات بالدقيقة (شبكات الجوال والمدارس تشارك IP واحد فلا نشدد)
+const ORIGINS=(process.env.ALLOWED_ORIGINS||'').split(',').map(x=>x.trim()).filter(Boolean);   // فاضي = بدون قيد. الاتصال بدون Origin (تطبيق أندرويد) مسموح دائماً
+const clientIp=req=>String(req&&req.headers&&req.headers['x-forwarded-for']||'').split(',')[0].trim()||(req&&req.socket&&req.socket.remoteAddress)||'?';
+const ipc=new Map(),ipj=new Map();
+function allowConn(ws,req,ip){
+  const o=req&&req.headers&&req.headers.origin;
+  if(ORIGINS.length&&o&&!ORIGINS.includes(o)){try{ws.close(1008)}catch(e){}return false}
+  const n=(ipc.get(ip)||0)+1;if(n>MAXCONN_IP){try{ws.close(1013)}catch(e){}return false}
+  ipc.set(ip,n);ws.once('close',()=>{const c=(ipc.get(ip)||1)-1;if(c<=0)ipc.delete(ip);else ipc.set(ip,c)});return true}
+function joinOK(ip,now){let j=ipj.get(ip);if(!j||now-j.t>60000)j={t:now,n:0};ipj.set(ip,j);return++j.n<=MAXJOIN_IP}
+setInterval(()=>{const n=Date.now();for(const[k,j]of ipj)if(n-j.t>60000)ipj.delete(k)},60000).unref();
+const thr=(p,k,ms,now)=>{const t=p.th||(p.th=Object.create(null));if(now-(t[k]||0)<ms)return true;t[k]=now;return false};
 const WP={
   ak:  {rpm:600,dmg:38,auto:1,r0:25, r1:70, mn:.68,hs:2,  lm:.75},
   ar:  {rpm:700,dmg:30,auto:1,r0:35, r1:95, mn:.72,hs:2,  lm:.78},
@@ -42,7 +59,7 @@ const GR={frag:{fuse:3000,r:5.5,spd:16,tiers:[[3,100],[5.5,80]]},mine:{arm:1200,
   // fuse هنا = أطول زمن طيران فقط. النار: dps ضرر بالثانية لمدة dur مللي ثانية (يُحسب كل 0.5ث من رسائل gf للرامي). flash ضوئية: تعمّي وتصمّ dur ثواني ضمن r (تتناقص مع المسافة)
   incend:{arm:100,fuse:6000,r:2.6,spd:16,dur:4000,dps:27.5,fire:'sphere'},molotov:{arm:100,fuse:6000,r:3.6,spd:14,dur:6000,dps:20,fire:'floor'},flash:{fuse:1600,r:16,spd:16,dur:5.5}};   // spd = سرعة الرمي في اللعبة (grenades.gd THROW_SPEED / speed) — السيرفر يقبل لين هذي + دفعة الرفع 2.2 + هامش
 // أقصى مسافة أفقية تقدر قنبلة تقطعها: طيران حر بلا جدران لين الأرض (أبعد ما يكون) + تدحرج بعد الهبوط + هامش (تأخير الشبكة 0.3ث + الارتدادات/الجاذبية تقصّر دايماً)
-function grReach(g,G,el){
+function grReach(g,G){
   if(G.life)return g.Lf*1.05+2.5;                               // اللغم يلصق بأول سطح: ما يزيد عن طيرانه الحر
   return g.Lf*1.05+.35*g.vh+2.5}                                // قنبلة: طيرانها الحر + قفزة وتدحرج قصير بعد الهبوط (الاحتكاك يوقفها بسرعة)
 // صاروخ الآر بي جي (مطابق لـ rockets.gd): ينطلق 22م/ث ويتسارع لين 58م/ث بعد 0.8ث، عمره الأقصى 7ث. انفجاره: حتى 2.5م ضرر 300، حتى 5م ضرر 140، حتى 7.5م ضرر 60
@@ -52,25 +69,42 @@ const DIRECT_HIT=15;   // ضرر اصطدام القنبلة بجسم (الان�
 const KILL_PTS=100,GRIT_PTS=25,killPts=p=>KILL_PTS+(p.pkl&&p.pkl.b==='grit'?GRIT_PTS:0);
 const grStart=p=>{const t=p.pkl&&p.pkl.r==='tactician'?2:1;return{frag:1,conc:t,mine:1,smoke:t,incend:1,molotov:1,flash:t}};   // خبير تكتيكي: المعدات التكتيكية (ارتجاجية/دخان/ضوئية) 2 بدل 1
 const grReset=p=>{p.gi=p.R&&p.R.gg?{}:grStart(p);p.gl={};send(p,{t:'gi'})};
+// تبديل العتاد داخل القيم: ٨ث أول الجولة و٦ث بعد كل رسبنة. أي طلقة/طعنة/صاروخ/قنبلة أو مشي أكثر من مترين يقفلها.
+// gwin = مدة المهلة اللي ما بدأت (تبدأ مع أول موقع بعد الظهور)، gu = وقت انتهائها، gq = العتاد المنتظر للرسبنة
+const GEAR_START=8000,GEAR_RESPAWN=6000,GEAR_LAG=700,GEAR_MOVE=2;
+const gearOpen=(p,now)=>p.al&&(p.gwin>0||now<(p.gu||0));
+const gearLock=p=>{p.gwin=0;p.gu=0};
+function gearApply(R,p,g){p.wl=g.wl;p.wlk=g.wl.slice();p.pk=g.pk;p.pkl=Object.assign({},g.pk);send(p,{t:'gear',n:g.n,ok:1});bm(R,{t:'gpk',id:p.id,pk:p.pkl},p)}
+function gearRespawn(R,p){if(p.gq){gearApply(R,p,p.gq);p.gq=null}p.gwin=GEAR_RESPAWN;p.gu=0}
 // موت اللاعب أو خروجه: ألغامه تختفي عند الكل (وما تنفجر)
 const grClear=(R,p)=>{if(!p.gl)return;let any=0;for(const k of Object.keys(p.gl)){const g=p.gl[k];if(g.k==='mine'&&!g.done){g.done=1;any=1}}if(any)bm(R,{t:'gd',id:p.id},p)};
 // ===== طور "لعبة الأسلحة" (gun game): فردي (كل لاعب لنفسه). كل قتلة تنقلك للسلاح التالي بالسلم، وقتلة بالسكين (آخر درجة) = فوز
 // السيرفر يحدد سلاح اللاعب (p.wlk) فما يقدر يطلق بسلاح ثاني. القنابل مقفولة. عدّل ترتيب السلم من هنا (آخر واحد لازم يكون knife)
 // الترتيب: رشاشات خفيفة > هجومية > ثقيلة (ak, r2, m249) > سنايبرات > شداقن > مسدسات > آر بي جي > سكاكين (كل أسلحة اللعبة 17)
+const KL_MAX=200;   // أعلى حد للقتلات يكتبه المضيف (الأقل 1). 0 = بدون حد. طور لعبة الأسلحة يتجاهله دائماً
+// حد القتلات: ينتهي الجولة لما لاعب (فردي) أو مجموع فريق (فريقين) يوصل الحد
+function klCheck(R){if(!R.on||R.gg||!(R.kl>0))return;
+  const pm=R.pl.filter(x=>x.pm);let top=0;
+  if(R.teams){const s=[0,0];pm.forEach(x=>{s[x.t]+=x.k|0});top=Math.max(s[0],s[1])}else for(const x of pm)top=Math.max(top,x.k|0);
+  if(top>=R.kl)endRound(R)}
 const GG=['smg','ar','ak74','r1','ak','r2','m249','snp','m200','mosin','benelli','remington','magnum','varyag','rpg','spear','knife'];
 function ggKill(R,p){if(!R.gg||!R.on||!p.im)return;
   if((p.lv|0)>=GG.length-1){R.ggw=p;endRound(R);return}   // قتلها بالسكين: فاز
-  p.lv=(p.lv|0)+1;p.wlk=[GG[p.lv]];p.am={};p.rlw=0;p.cr=0;
+  p.lv=(p.lv|0)+1;p.wlk=[GG[p.lv]];p.am={};p.fs={};p.vb=0;p.rlw=0;p.cr=0;
   send(p,{t:'gw',w:GG[p.lv],lv:p.lv,n:GG.length});bm(R,{t:'gl',id:p.id,lv:p.lv},p)}
 const IDX=path.join(__dirname,'index.html');
 const srv=http.createServer((q,r)=>{
   if(q.url==='/healthz'){r.end('ok');return}
   if(q.url.split('?')[0]==='/ice'){   // سيرفرات الاتصال الصوتي: STUN + (اختياري) TURN من متغيرات البيئة TURN_URLS / TURN_USER / TURN_PASS
     const l=[{urls:'stun:stun.l.google.com:19302'},{urls:'stun:stun1.l.google.com:19302'}],u=(process.env.TURN_URLS||'').split(',').map(x=>x.trim()).filter(Boolean);
-    if(u.length&&process.env.TURN_USER)l.push({urls:u,username:process.env.TURN_USER,credential:process.env.TURN_PASS||''});
-    r.writeHead(200,{'content-type':'application/json','access-control-allow-origin':'*','cache-control':'no-store'});r.end(JSON.stringify(l));return}
+    if(u.length&&process.env.TURN_SECRET){const us=(Math.floor(Date.now()/1000)+3600)+':ks';l.push({urls:u,username:us,credential:crypto.createHmac('sha1',process.env.TURN_SECRET).update(us).digest('base64')})}   // بيانات TURN مؤقتة (ساعة): coturn use-auth-secret
+    else if(u.length&&process.env.TURN_USER)l.push({urls:u,username:process.env.TURN_USER,credential:process.env.TURN_PASS||''});
+    r.writeHead(200,{'content-type':'application/json','cache-control':'no-store',...(ORIGINS.length?(ORIGINS.includes(q.headers.origin)?{'access-control-allow-origin':q.headers.origin,vary:'origin'}:{}):{'access-control-allow-origin':'*'})});r.end(JSON.stringify(l));return}
+  if(q.url.split('?')[0]==='/top'){   // توب 3 بالقتلات للشاشة الرئيسية
+    r.writeHead(200,{'content-type':'application/json','cache-control':'no-store','access-control-allow-origin':'*'});
+    r.end(JSON.stringify(TOP.slice(0,3).map(e=>({n:e.n,k:e.k,a:e.a|0,g:e.g||''}))));return}
   fs.readFile(IDX,(e,d)=>{if(e){r.writeHead(404);return r.end('index.html missing')}
-    r.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-cache'});r.end(d)})});
+    r.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-cache','x-content-type-options':'nosniff','referrer-policy':'no-referrer'});r.end(d)})});
 const wss=new WebSocketServer({server:srv,maxPayload:8192});
 const rooms=new Map();let nid=1;
 const cleanN=s=>String(s||'').replace(/[<>&"']/g,'').trim().slice(0,12);
@@ -83,8 +117,8 @@ const cleanPk=o=>{const r={b:'',g:'',r:''};if(o&&typeof o==='object')for(const c
 // ===== تقوية ضد الغش =====
 // 1) تجهيز الأسلحة: العميل يرسل wl (قائمة أسماء) عند الانضمام أو بالغرفة، وتتجمّد عند go مثل البيركات (p.wlk). hit/rk تُرفض لسلاح مو بالتجهيز.
 //    STRICT_LOADOUT=1 يرفض أي لاعب ما أرسل تجهيزه (شغّله بعد ما يتحدث العميل لإرسال wl)
-const STRICT_LOADOUT=process.env.STRICT_LOADOUT==='1';
-const cleanWl=a=>{if(!Array.isArray(a))return null;const r=[];for(const w of a.slice(0,6))if(typeof w==='string'&&WP[w]&&!r.includes(w))r.push(w);return r};
+const STRICT_LOADOUT=process.env.STRICT_LOADOUT!=='0';   // افتراضياً مفعّل (الغش بحذف wl). عطّله بـ STRICT_LOADOUT=0 لعملاء قدام ما يرسلون wl
+const cleanWl=a=>{if(!Array.isArray(a))return null;const r=[];for(const w of a.slice(0,6))if(has(WP,w)&&!r.includes(w))r.push(w);return r};
 const wOK=(p,w)=>p.wlk&&p.wlk.length?p.wlk.includes(w):!STRICT_LOADOUT;
 // 2) الرأس: أقل ارتفاع لنقطة الإصابة فوق قدم الهدف (الواقف طوله ~1.8م). أقل منه تنحسب صدر. عدّله حسب حجم اللاعب بالعميل
 const HEAD_Y=1.45;
@@ -99,8 +133,11 @@ const cleanSt=v=>v===1||v===2?v:0;
 const bodyY=tg=>(tg.y||0)+[1,.65,.3][tg.st|0];   // وسط الجسم تقريباً (لمسافة الانفجارات)
 // 3) الجدران + نقاط الظهور: السيرفر يقرأ maps/<اسم الخريطة>.json (يصدّره سكربت export_collision.gd من العميل): boxes=[cx,cy,cz,hx,hy,hz,yaw] وspawns=[[x,z],...]
 //    لو الملف مو موجود تتعطل هالفحوصات فقط (ما تنكسر اللعبة)
-const MAPD={};const SPAWN_R=8;
-function mapData(n){if(typeof n!=='string'||!/^\w{1,12}$/.test(n))return null;if(n in MAPD)return MAPD[n];
+const MAPD=Object.create(null);const SPAWN_R=8;
+const MAPNAMES=new Set();try{for(const f of fs.readdirSync(path.join(__dirname,'maps')))if(/^\w{1,12}\.json$/.test(f))MAPNAMES.add(f.slice(0,-5))}catch(e){}
+if(!MAPNAMES.size){MAPNAMES.add('train');MAPNAMES.add('ship')}
+const validMap=n=>typeof n==='string'&&MAPNAMES.has(n);   // فقط الخرائط الموجودة فعلاً: ما ينفع تعطّل فحص الجدران بخريطة وهمية
+function mapData(n){if(!validMap(n))return null;if(has(MAPD,n))return MAPD[n];
   let d=null;try{const j=JSON.parse(fs.readFileSync(path.join(__dirname,'maps',n+'.json'),'utf8')),ok=(a,l)=>Array.isArray(a)&&a.length>=l&&a.every(Number.isFinite);
     d={b:(j.boxes||[]).filter(a=>ok(a,7)),sp:(j.spawns||[]).filter(a=>ok(a,2))}}catch(e){console.warn('no map data for',n,'- wall/spawn checks off')}
   MAPD[n]=d;return d}
@@ -120,8 +157,9 @@ function pickSlot(R){const used=new Set(R.pl.map(x=>x.s)),row=r=>{for(let i=r*PE
   const s=row(0);return s>=0?s:row(1)}
 // p.rd = مستعد في الغرفة | p.im = داخل الجولة الشغالة | p.pm = شارك في الجولة (للنتائج)
 const send=(p,m)=>{if(p.ws.readyState===1)p.ws.send(JSON.stringify(m))};
-const bcast=(R,m,ex)=>R.pl.forEach(p=>p!==ex&&send(p,m));          // كل اللي في الغرفة
-const bm=(R,m,ex)=>R.pl.forEach(p=>p.im&&p!==ex&&send(p,m));        // بس اللي داخل القيم
+const sendRaw=(p,t)=>{if(p.ws.readyState===1)p.ws.send(t)};
+const bcast=(R,m,ex)=>{const t=JSON.stringify(m);R.pl.forEach(p=>p!==ex&&sendRaw(p,t))};          // كل اللي في الغرفة
+const bm=(R,m,ex)=>{const t=JSON.stringify(m);R.pl.forEach(p=>p.im&&p!==ex&&sendRaw(p,t))};        // بس اللي داخل القيم
 const act=R=>R.pl.filter(x=>x.im);
 const info=R=>R.pl.map(p=>({id:p.id,n:p.n,t:p.t,s:p.s,r:p.rd?1:0,a:p.a|0,g:p.g||'',sk:p.sk||'',pk:p.pkl||p.pk||{b:'',g:'',r:''},lv:p.lv|0}));
 // ===== تخزين إحصائيات اللاعبين: Upstash Redis المجاني (لو UPSTASH_REDIS_REST_URL و UPSTASH_REDIS_REST_TOKEN موجودين) وإلا ملف JSON: قتلات / موتات / جولات / فوز، مربوطة بمعرّف سري ينشئه الجهاز ويرسله uid
@@ -137,59 +175,110 @@ setInterval(()=>{for(const k of[...retry])rsave(k)},30000).unref();
 // تحميل سجل اللاعب من Redis عند دخوله (لو فشل التحميل ما نكتب فوق سجله القديم)
 async function loadRec(p){if(!REMOTE||!p.uk||DB[p.uk])return;
   try{const v=await rcmd(['GET','p:'+p.uk]);if(DB[p.uk])return;let o=null;try{o=v?JSON.parse(v):null}catch(e){}
+    {const ks=Object.keys(DB);if(ks.length>=MAXDB){let q=ks[0];for(const k of ks)if((DB[k].t||0)<(DB[q].t||0))q=k;if(!retry.has(q))delete DB[q]}}
     DB[p.uk]=o&&typeof o==='object'?o:{n:'',k:0,d:0,r:0,w:0,pt:0,t:Date.now()}}
   catch(e){console.error('redis load',e.message)}}
-let DB={};if(!REMOTE)try{DB=JSON.parse(fs.readFileSync(DB_FILE,'utf8'))}catch(e){}
+let DB={};if(!REMOTE)try{DB=JSON.parse(fs.readFileSync(DB_FILE,'utf8'))}catch(e){if(e.code!=='ENOENT'){console.error('players.json تالف: نسخة احتياطية',e.message);try{fs.copyFileSync(DB_FILE,DB_FILE+'.bad-'+Date.now())}catch(_){}}}
 if(!DB||typeof DB!=='object'||Array.isArray(DB))DB={};
 let dirty=0,saveT=null;
 function flush(){if(!dirty)return;dirty=0;
   try{fs.mkdirSync(DATA_DIR,{recursive:true});const tmp=DB_FILE+'.tmp';fs.writeFileSync(tmp,JSON.stringify(DB));fs.renameSync(tmp,DB_FILE)}   // كتابة ملف مؤقت ثم استبدال: ما يتخرب الملف لو انقطع التيار
   catch(e){console.error('save failed',e.message);dirty=1}}
 function touchDB(){dirty=1;if(!saveT)saveT=setTimeout(()=>{saveT=null;flush()},3000)}
+process.on('uncaughtException',e=>console.error('uncaught',e&&e.stack||e));process.on('unhandledRejection',e=>console.error('unhandled',e&&e.stack||e));
 for(const sg of['SIGTERM','SIGINT'])process.on(sg,()=>{flush();process.exit(0)});
 const cleanU=u=>typeof u==='string'&&/^[a-f0-9]{32}$/.test(u)?crypto.createHash('sha256').update(u).digest('hex').slice(0,32):'';
 function rec(p){if(!p.uk)return null;let r=DB[p.uk];
   if(!r){if(REMOTE)return null;   // مع Redis ما ننشئ سجل جديد هنا (ينشأ بعد التحميل) حتى لا نكتب فوق القديم
     const ks=Object.keys(DB);
-    if(ks.length>=MAXDB){let o=ks[0];for(const k of ks)if(DB[k].t<DB[o].t)o=k;delete DB[o]}   // ممتلئ: نحذف الأقدم نشاطاً
+    if(ks.length>=MAXDB){let o=ks[0];for(const k of ks)if(DB[k].t<DB[o].t)o=k;if(Date.now()-DB[o].t<2592e6)return null;delete DB[o]}   // ما نطرد سجل نشط (آخر 30 يوم): كان الإغراق بـ uids جديدة يمسح إحصائيات الناس   // ممتلئ: نحذف الأقدم نشاطاً
     r=DB[p.uk]={n:'',k:0,d:0,r:0,w:0,pt:0,t:Date.now()}}
   return r}
 const stat=p=>{if(!p.uk)return null;const r=DB[p.uk];return r?{k:r.k,d:r.d,r:r.r,w:r.w,pt:r.pt|0}:{k:0,d:0,r:0,w:0,pt:0}};
 const sendStats=p=>{const s=stat(p);if(s)send(p,{t:'stats',s})};
 function addRound(p,win){const r=rec(p);if(!r)return;r.n=p.n;
-  r.k=Math.min(1e9,r.k+(p.k|0));r.d=Math.min(1e9,r.d+(p.d|0));r.pt=Math.min(1e9,(r.pt|0)+(p.pts|0));r.r=Math.min(1e9,r.r+1);if(win)r.w=Math.min(1e9,r.w+1);r.t=Date.now();if(REMOTE)rsave(p.uk);else touchDB()}
+  r.k=Math.min(1e9,r.k+(p.k|0));r.d=Math.min(1e9,r.d+(p.d|0));r.pt=Math.min(1e9,(r.pt|0)+(p.pts|0));r.r=Math.min(1e9,r.r+1);if(win)r.w=Math.min(1e9,r.w+1);r.t=Date.now();if(REMOTE)rsave(p.uk);else touchDB();topPut(p.uk,r,p)}
+// ===== توب 3 (الشاشة الرئيسية): أعلى الحسابات بمجموع القتلات. نحفظ بس أعلى 10 (الاسم + الصورة) بملف top.json أو مفتاح top في Redis،
+// وتنقرأ من GET /top (أول 3). الصورة تنحفظ بس لهالعشرة، مو لكل اللاعبين.
+const TOPN=10,TOP_FILE=path.join(DATA_DIR,'top.json');let TOP=[];
+const topClean=a=>Array.isArray(a)?a.filter(e=>e&&typeof e.u==='string'&&Number.isFinite(e.k)):[];
+function topMerge(list){for(const e of topClean(list)){const i=TOP.findIndex(x=>x.u===e.u);if(i<0)TOP.push(e);else if(e.k>TOP[i].k)TOP[i]=e}
+  TOP.sort((a,b)=>b.k-a.k);if(TOP.length>TOPN)TOP.length=TOPN}
+function topSave(){const j=JSON.stringify(TOP);if(REMOTE){rcmd(['SET','top',j]).catch(e=>console.error('redis top',e.message));return}
+  try{fs.mkdirSync(DATA_DIR,{recursive:true});fs.writeFileSync(TOP_FILE+'.tmp',j);fs.renameSync(TOP_FILE+'.tmp',TOP_FILE)}catch(e){console.error('top save',e.message)}}
+function topPut(uk,r,p){if(!uk||!(r.k>0))return;const e={u:uk,n:r.n||p.n||'لاعب',k:r.k,a:p.a|0,g:p.g||''};const i=TOP.findIndex(x=>x.u===uk);
+  if(i>=0)TOP[i]=e;else if(TOP.length<TOPN||r.k>TOP[TOP.length-1].k)TOP.push(e);else return;
+  TOP.sort((a,b)=>b.k-a.k);if(TOP.length>TOPN)TOP.length=TOPN;topSave()}
+if(REMOTE)rcmd(['GET','top']).then(v=>{try{topMerge(JSON.parse(v||'[]'))}catch(e){}}).catch(e=>console.error('redis top load',e.message));
+else{try{topMerge(JSON.parse(fs.readFileSync(TOP_FILE,'utf8')))}catch(e){}
+  topMerge(Object.keys(DB).filter(k=>(DB[k].k|0)>0).map(k=>({u:k,n:DB[k].n||'لاعب',k:DB[k].k|0,a:0,g:''})))}   // أول تشغيل: من السجلات القديمة (بدون صورة)
+
 // نهاية جولة: لازم لاعبين اثنين أو أكثر. الفوز = أعلى فريق بالقتلات (فريقين) أو أعلى لاعب منفرد (فردي)، والتعادل بدون فائز
 function recordRound(R,list){if(list.length<2)return;const win=new Set();
   if(R.gg){if(R.ggw&&list.includes(R.ggw))win.add(R.ggw)}
   else if(R.teams){const s=[0,0];list.forEach(p=>{s[p.t]+=p.k|0});if(s[0]!==s[1]){const wt=s[0]>s[1]?0:1;list.forEach(p=>{if(p.t===wt)win.add(p)})}}
   else{const mx=Math.max(...list.map(p=>p.k|0)),top=list.filter(p=>(p.k|0)===mx);if(mx>0&&top.length===1)win.add(top[0])}
   list.forEach(p=>{addRound(p,win.has(p));sendStats(p)})}
-const lobby=R=>bcast(R,{t:'lobby',pl:info(R),teams:R.teams,gg:R.gg|0,host:R.pl[0].id,code:R.code,map:R.map,tm:R.tm,on:R.on});
+const lobby=R=>bcast(R,{t:'lobby',pl:info(R),teams:R.teams,gg:R.gg|0,op:R.op|0,kl:R.gg?0:(R.kl|0),host:R.pl[0].id,code:R.code,map:R.map,tm:R.tm,on:R.on});
 // vulture النابش الجشع: قتلة = +50 صحة فوراً (مرة كل ثانيتين). نزيد الصحة الأساسية p.hp بدون ما نلمس p.ld فما يتأخر التعافي. الذخيرة عند العميل
-function vulture(p,now){if(!(p.pkl&&(p.pkl.g==='vulture'||p.pkl.g==='quickfix'))||!p.al||now-(p.vt||0)<2000)return;p.vt=now;p.hp=Math.min(100,p.hp+50);send(p,{t:'hl',hp:Math.round(hpNow(p,now))})}
+// الذخيرة الإجمالية: لكل سلاح، عدد الطلقات الممكنة بالحياة الواحدة = مخزن + احتياطي البداية (نفس حساب العميل: 4 مخازن ×1.15، والشداقن/آر بي جي أرقام ثابتة) + مكافأة النابش الجشع. تتصفّر مع كل ظهور/جولة. بدون عدّ التعبئات لأن الشداقن تتعبأ خرطوشة خرطوشة. وضع لعبة الأسلحة: بلا حد
+const RSV=w=>({benelli:35,remington:30,rpg:3}[w]??Math.round(WM[w].mag*4*1.15));
+const shotCap=(p,w)=>{const m=WM[w].mag,r=RSV(w),v=p.vb|0;return m+r+v*(m+Math.ceil(r*.2)+1)};
+function vulture(p,now){if(p.pkl&&p.pkl.g==='vulture')p.vb=(p.vb|0)+1;if(!(p.pkl&&(p.pkl.g==='vulture'||p.pkl.g==='quickfix'))||!p.al||now-(p.vt||0)<2000)return;p.vt=now;p.hp=Math.min(100,p.hp+50);send(p,{t:'hl',hp:Math.round(hpNow(p,now))})}
 const hpNow=(p,t)=>Math.min(100,p.hp+25*(p.pkl&&p.pkl.r==='recover'?1.4:1)*Math.max(0,(t-p.ld-5000)/1000));   // recover تعافٍ سريع: +40%
 // ضرر قنبلة: نفس منطق الإصابة (صحة + قتل + إعادة ظهور). الانتحار ما يحسب قتلة
-function nade(R,p,tg,dmg,now,ty){   // ty: 'x' متفجرات (frag/mine) | 'f' نار (مولوتوف/حارقة) | بدون = ضرر عادي (اصطدام مباشر). السترة الواقية (vest) تنقص 40% من x و f
+function nade(R,p,tg,dmg,now,ty){   // يرجع 1 لو الضربة قتلت خصم (للسلّم بطور لعبة الأسلحة)
+  if(p.pr||tg.pr||!Number.isFinite(dmg)||dmg<=0)return 0;const was=tg.al;nade0(R,p,tg,dmg,now,ty);return was&&!tg.al&&tg!==p?1:0}
+function nade0(R,p,tg,dmg,now,ty){const t0=R.t0;   // ty: 'x' متفجرات (frag/mine) | 'f' نار (مولوتوف/حارقة) | بدون = ضرر عادي (اصطدام مباشر). السترة الواقية (vest) تنقص 40% من x و f
   if((ty==='x'||ty==='f')&&tg.pkl&&tg.pkl.r==='vest')dmg*=.6;
   tg.hp=hpNow(tg,now)-dmg;tg.ld=now;
   if(tg.hp<=0){tg.hp=0;tg.al=0;tg.d++;if(tg!==p){p.k++;p.pts=(p.pts|0)+killPts(p);vulture(p,now)}grClear(R,tg);
     send(tg,{t:'hp',hp:0});if(tg!==p)send(p,{t:'hm',head:0,kill:1});
-    bm(R,{t:'die',id:tg.id,by:tg===p?'':p.id});
-    setTimeout(()=>{if(tg.R===R&&R.on&&tg.im){tg.al=1;tg.hp=100;tg.ld=0;tg.free=1;tg.am={};tg.cr=0;tg.rlw=0;tg.mv=[];tg.st=0;tg.hist=[];grReset(tg)}},3000)}
+    bm(R,{t:'die',id:tg.id,by:tg===p?'':p.id});if(tg!==p)klCheck(R);
+    setTimeout(()=>{if(tg.R===R&&R.on&&R.t0===t0&&tg.im){tg.al=1;tg.hp=100;tg.ld=0;tg.free=1;tg.am={};tg.fs={};tg.vb=0;tg.cr=0;tg.rlw=0;tg.st=0;tg.hist=[];gearRespawn(R,tg);grReset(tg)}},3000)}
   else{send(tg,{t:'hp',hp:Math.round(tg.hp)});if(tg!==p)send(p,{t:'hm',head:0,kill:0})}}
-function endRound(R){if(!R.on)return;R.on=0;clearTimeout(R.timer);
+// ===== مرحلة ما قبل المباراة (pre): start(pre:1) -> كل جوال يحمّل الخريطة ويرسل rdy -> go {ord,fz,tm} -> تجميد fz ثانية -> live (لكل الجاهزين بنفس اللحظة)
+// R.ph مرحلة الجولة: 0 لا جولة | 1 ننتظر rdy من الكل | 2 بعد go (تجميد) | 3 مباشر (الضرر شغال). p.pr = اللاعب ما وصله live بعد: لا يضرّ ولا يتضرر
+// الخريطة تنحمّل بسرعة كل جوال، فما نبدأ إلا لما الكل يرسل rdy. اللاعب اللي تأخر (بعد آخر rdy) أكثر من PRE_WAIT نتجاهله: يبدأ الباقين بدونه، وإذا جهز يوصله live مباشرة
+// PRE_MATCH=0 يعطّلها (السلوك القديم: start ثم الجولة تبدأ فوراً بدون pre). تعطّلها لو عندك عملاء قدام ما يرسلون rdy
+const PRE=process.env.PRE_MATCH!=='0',FREEZE=Math.max(1,+process.env.FREEZE_SEC||10),PRE_WAIT=+process.env.PRE_WAIT_MS||40000,PRE_MAX=+process.env.PRE_MAX_MS||120000,TP_GRACE=2000;
+const clearTm=R=>{clearTimeout(R.timer);clearTimeout(R.pt);clearTimeout(R.lvt)};
+const needPre=(R,p)=>R.on&&((R.ph>0&&R.ph<3)||p.pr)?1:0;   // يُرسل بـ resume ليرسل الجوال rdy من جديد
+function preCheck(R){if(!R.on||R.ph!==1)return;const ms=R.pl.filter(x=>x.im);if(ms.length>=2&&ms.every(x=>x.rdy))startGo(R)}
+function armPre(R){clearTimeout(R.pt);const t0=R.t0;
+  R.pt=setTimeout(()=>{if(!R.on||R.t0!==t0||R.ph!==1)return;
+    const ms=R.pl.filter(x=>x.im);if(ms.length<2)return;   // ما بقي أحد: out() ينهي الجولة
+    if(ms.some(x=>x.rdy)){startGo(R);return}                // اللي ما جهز نتجاهله
+    if(Date.now()-R.t0<PRE_MAX){armPre(R);return}            // ولا أحد جهز: نمهلهم أكثر (تحميل بطيء)
+    liveAll(R,true)},PRE_WAIT)}                              // ولا أحد أرسل rdy أبداً (عملاء قدام): تبدأ الجولة بدون تجميد
+function sendGo(R,p,now){p.gst=now;p.tp=now+TP_GRACE;send(p,{t:'go',ord:R.ord,fz:Math.max(1,Math.ceil((R.tg+FREEZE*1000-now)/1000)),tm:Math.max(1,Math.round((R.tg+R.tm*1000-now)/1000))})}
+function startGo(R){const t0=R.t0,now=Date.now();clearTimeout(R.pt);R.ph=2;R.tg=now;
+  const ord=R.pl.filter(x=>x.im&&x.rdy).sort((a,b)=>a.s-b.s);R.ord=ord.map(x=>x.id);   // ترتيب ثابت (حسب المربع): الفريق الأول ثم الثاني. العملاء يحسبون مكانهم منه
+  for(const x of ord){   // كل شي يتصفّر عند go: صحة، قتلات، نقاط، ذخيرة، قنابل
+    x.go=1;x.gst=now;x.tp=now+TP_GRACE;x.hp=100;x.ld=0;x.al=1;x.k=0;x.d=0;x.pts=0;x.lh=0;x.am={};x.fs={};x.vb=0;x.cr=0;x.rlw=0;x.rk=null;
+    x.gi=R.gg?{}:grStart(x);x.gl={};x.glt=0;x.lv=0;if(R.gg)x.wlk=[GG[0]];x.st=0;x.hist=[];x.gq=null;x.gu=0;x.gwin=GEAR_START;x.ls=now;x.tk=4;x.vio=0}
+  const m=JSON.stringify({t:'go',ord:R.ord,fz:FREEZE,tm:R.tm});ord.forEach(x=>sendRaw(x,m));
+  R.timer=setTimeout(()=>endRound(R),R.tm*1000);   // ساعة الجولة تبدأ من go (نفس ساعة العميل اللي تبدأ عند go وتشمل التجميد)
+  R.lvt=setTimeout(()=>{if(R.on&&R.t0===t0&&R.ph===2)liveAll(R)},FREEZE*1000)}
+function goLive(x,now,t){x.pr=0;x.am={};x.fs={};x.cr=0;x.vb=0;x.rlw=0;x.gwin=0;x.gu=now+GEAR_START+GEAR_LAG;x.gx=x.x;x.gz=x.z;sendRaw(x,t||'{"t":"live"}')}
+// live لكل الجاهزين بنفس اللحظة (حلقة واحدة متزامنة: ما أحد ينفك قبل أحد). fb = ما أحد أرسل rdy: نفكّ الكل
+function liveAll(R,fb){const now=Date.now();R.ph=3;R.tl0=now;clearTimeout(R.pt);
+  if(fb){R.tg=now;R.timer=setTimeout(()=>endRound(R),R.tm*1000)}
+  const t=JSON.stringify({t:'live'});
+  for(const x of R.pl)if(x.im&&(fb||x.rdy))goLive(x,now,t)}
+function endRound(R){if(!R.on)return;R.on=0;clearTm(R);R.ph=0;
   if(R.gg&&!R.ggw){const pm=R.pl.filter(p=>p.pm);if(pm.length){const mx=Math.max(...pm.map(p=>p.lv|0)),top=pm.filter(p=>(p.lv|0)===mx);if(top.length===1&&mx>0)R.ggw=top[0]}}   // انتهى الوقت: الفائز أعلى درجة (لو واحد)
-  recordRound(R,R.pl.filter(p=>p.pm));
+  if(R.tl0&&Date.now()-R.tl0>=20000)recordRound(R,R.pl.filter(p=>p.pm));   // جولات أقصر من 20ث ما تُحسب (منع زرع الإحصائيات)
   const m={t:'end',teams:R.teams,gg:R.gg|0,win:R.ggw?R.ggw.id:'',rows:R.pl.filter(p=>p.pm).map(p=>({id:p.id,n:p.n,t:p.t,k:p.k,d:p.d,pt:p.pts|0,a:p.a|0,g:p.g||'',lv:p.lv|0}))};
-  R.pl.forEach(p=>{if(p.im)send(p,m);p.im=0;p.pm=0;p.rd=0;p.pkl=null});R.ggw=null;   // الكل يرجع للغرفة وكل واحد لازم يستعد من جديد
+  R.pl.forEach(p=>{if(p.im)send(p,m);p.im=0;p.pm=0;p.rd=0;p.pkl=null;p.pr=0;p.rdy=0;p.go=0;p.tp=0});R.ggw=null;   // الكل يرجع للغرفة وكل واحد لازم يستعد من جديد
   lobby(R)}
 // لاعب طلع من الجولة (خروج للغرفة أو انقطع): نبلّغ اللي داخل القيم، وإذا ما بقي إلا واحد تنتهي بعد 3 ثواني
 function out(R,p){if(!R.on||!p.im)return;grClear(R,p);p.im=0;p.rd=0;
   const rem=act(R).length,last=rem<2?1:0;
-  bm(R,{t:'left',id:p.id,n:p.n,rem,last});
+  bm(R,{t:'left',id:p.id,n:p.n,rem,last});if(R.ph===1)preCheck(R);   // اللي طلع كان آخر واحد ننتظره؟
   if(last){const t0=R.t0;setTimeout(()=>{if(R.on&&R.t0===t0&&act(R).length<2)endRound(R)},3000)}}
-function leave(p){const R=p.R;if(!R)return;if(R.on&&p.pm){addRound(p,false);p.pm=0}out(R,p);p.R=null;R.pl=R.pl.filter(x=>x!==p);
-  if(!R.pl.length){clearTimeout(R.timer);R.on=0;rooms.delete(R.code);return}
+function leave(p){const R=p.R;if(!R)return;if(R.on&&p.pm){if(R.ph===3)addRound(p,false);p.pm=0}   // الخروج قبل live ما يُحسب خسارةout(R,p);p.R=null;R.pl=R.pl.filter(x=>x!==p);
+  if(!R.pl.length){clearTm(R);R.on=0;rooms.delete(R.code);return}
   lobby(R)}
 // ===== إعادة الاتصال: join مع rj:1 + نفس code وuid يستبدل مكانك القديم (نفس الكائن: صحة/ذخيرة/قتلات/مربع) بدل لاعب جديد
 const GRACE=60000;   // مهلة إبقاء اللاعب المنقطع داخل الجولة قبل ما نطلّعه
@@ -198,61 +287,87 @@ function resume(np,m){
   const T=rooms.get(String(m.code));if(!T)return null;
   const o=T.pl.find(x=>x.uk===uk&&x!==np);if(!o)return null;
   const ows=o.ws;clearTimeout(o.gone);o.gone=null;
-  o.ws=np.ws;o.mc=0;o.live=1;
+  o.ws=np.ws;o.mc=0;
   if(ows&&ows!==np.ws){try{ows.terminate()}catch(e){}}   // الاتصال القديم الميت (ما يسبب leave لأن p.ws صار غيره)
   const now=Date.now();o.ls=now;o.tk=4;o.vio=0;   // دلو السرعة يتعبّى (بدون free حتى ما يرجّعه فحص نقاط الظهور)
   send(o,{t:'joined',id:o.id,rj:1,on:T.on?1:0,im:o.im?1:0,al:o.al?1:0,hp:Math.round(hpNow(o,now)),k:o.k|0,d:o.d|0});
   lobby(T);
-  if(T.on&&o.im)send(o,{t:'resume',map:T.map,tm:T.tm,teams:T.teams,gg:T.gg|0,lv:o.lv|0,w:T.gg?GG[o.lv|0]:undefined,lad:T.gg?GG:undefined,pl:info(T),left:Math.max(0,Math.round((T.t0+T.tm*1000-now)/1000))});
+  if(T.on&&o.im)send(o,{t:'resume',map:T.map,tm:T.tm,teams:T.teams,gg:T.gg|0,op:T.op|0,lv:o.lv|0,w:T.gg?GG[o.lv|0]:undefined,lad:T.gg?GG:undefined,pl:info(T),left:T.tg?Math.max(0,Math.round((T.tg+T.tm*1000-now)/1000)):T.tm,...(needPre(T,o)?{pre:1}:{})});
   sendStats(o);return o}
 function handle(p,m){
-  const now=Date.now(),R=p.R;
-  if(m.t==='pg'){send(p,{t:'pg',c:m.c});return}
+  const now=Date.now(),R=p.R,t0=R&&R.t0;
+  if(m.t==='pg'){if(typeof m.c==='number')send(p,{t:'pg',c:m.c});return}
   if(m.t==='join'){
-    if(R)return;p.n=cleanN(m.n)||'لاعب';p.a=cleanA(m.a);p.g=cleanG(m.g);p.sk=cleanS(m.sk);p.pk=cleanPk(m.pk);p.wl=cleanWl(m.wl);p.wlk=null;p.uk=cleanU(m.uid);
+    if(R)return;if(!joinOK(p.ip,now))return send(p,{t:'err',m:'محاولات كثيرة، انتظر قليلاً'});p.n=cleanN(m.n)||'لاعب';p.a=cleanA(m.a);p.g=cleanG(m.g);p.sk=cleanS(m.sk);p.pk=cleanPk(m.pk);p.wl=cleanWl(m.wl);p.wlk=null;p.uk=cleanU(m.uid);
     let T;
     if(m.code){T=rooms.get(String(m.code));if(!T)return send(p,{t:'err',m:'الغرفة غير موجودة'});
       if(T.pl.length>=MAXP||T.on)return send(p,{t:'err',m:'الغرفة ممتلئة أو بدأت اللعب',rj:m.rj?1:0})}
-    else{let c;do{c=String(1000+Math.floor(Math.random()*9000))}while(rooms.has(c));
-      T={code:c,pl:[],teams:1,gg:0,map:'train',on:0,tm:120,timer:null,t0:0};rooms.set(c,T)}
+    else{if(rooms.size>=MAXROOMS)return send(p,{t:'err',m:'السيرفر ممتلئ'});let c;do{c=String(1000+Math.floor(Math.random()*9000))}while(rooms.has(c));
+      T={code:c,pl:[],teams:1,gg:0,op:0,kl:0,map:'train',on:0,tm:120,timer:null,t0:0};rooms.set(c,T)}
+    if(p.uk&&T.pl.some(x=>x.uk===p.uk)){if(!T.pl.length)rooms.delete(T.code);return send(p,{t:'err',m:'حسابك داخل الغرفة بالفعل'})}
     p.s=pickSlot(T);p.t=p.s<PER?0:1;p.rd=0;p.im=0;p.pm=0;p.R=T;T.pl.push(p);
     send(p,{t:'joined',id:p.id});lobby(T);
     if(REMOTE)loadRec(p).then(()=>{if(p.R)sendStats(p)});else sendStats(p);return}
   if(!R)return;
   // تغيير الصورة أو الاسم (يتحدث عند الكل في الغرفة)
-  if(m.t==='rtc'){if(!m.to||!m.d||typeof m.d!=='object')return;const tg=R.pl.find(x=>x.id===m.to);if(tg&&tg!==p)send(tg,{t:'rtc',from:p.id,d:m.d});return}
-  if(m.t==='av'){p.a=cleanA(m.a);p.g=cleanG(m.g);if(!R.on)lobby(R);return}
+  if(m.t==='rtc'){if(!m.to||!m.d||typeof m.d!=='object'||thr(p,'rtc',25,now)||JSON.stringify(m.d).length>3000)return;const tg=R.pl.find(x=>x.id===m.to);if(tg&&tg!==p)send(tg,{t:'rtc',from:p.id,d:m.d});return}
+  if(m.t==='av'){if(thr(p,'av',1000,now))return;p.a=cleanA(m.a);p.g=cleanG(m.g);if(!R.on)lobby(R);return}
   if(m.t==='wl'){if(R.on)return;p.wl=cleanWl(m.wl);return}   // تجهيز الأسلحة: بس بالغرفة قبل الجولة
-  if(m.t==='pk'){if(R.on)return;p.pk=cleanPk(m.pk);lobby(R);return}   // تغيير البيركات: بس بالغرفة قبل الجولة (أثناء الجولة مرفوض)
-  if(m.t==='sk'){p.sk=cleanS(m.sk);if(!R.on)lobby(R);return}   // تغيير السكن (يظهر عند الباقين بالجولة الجاية)
-  if(m.t==='nm'){const n=cleanN(m.n);if(n){p.n=n;if(!R.on)lobby(R)}return}
+  if(m.t==='pk'){if(thr(p,'pk',300,now))return;if(R.on)return;p.pk=cleanPk(m.pk);lobby(R);return}   // تغيير البيركات: بس بالغرفة قبل الجولة (أثناء الجولة مرفوض)
+  if(m.t==='sk'){if(thr(p,'sk',300,now))return;p.sk=cleanS(m.sk);if(!R.on)lobby(R);return}   // تغيير السكن (يظهر عند الباقين بالجولة الجاية)
+  if(m.t==='nm'){if(thr(p,'nm',1000,now))return;const n=cleanN(m.n);if(n){p.n=n;if(!R.on)lobby(R)}return}
   // ينتقل لمربع فاضي (والصف يحدد الفريق)
-  if(m.t==='slot'&&!R.on){if(!Number.isInteger(m.s)||m.s<0||m.s>=MAXP||R.pl.some(x=>x.s===m.s))return;p.s=m.s;p.t=m.s<PER?0:1;lobby(R);return}
+  if(m.t==='slot'&&!R.on){if(thr(p,'slot',300,now))return;if(!Number.isInteger(m.s)||m.s<0||m.s>=MAXP||R.pl.some(x=>x.s===m.s))return;p.s=m.s;p.t=m.s<PER?0:1;lobby(R);return}
   // الليدر يطرد لاعب (مو نفسه) إذا هو مو داخل جولة شغالة
   if(m.t==='kick'&&R.pl[0]===p){const tg=R.pl.find(x=>x.id===m.id);if(!tg||tg===p||(R.on&&tg.im))return;send(tg,{t:'kicked'});leave(tg);try{tg.ws.close()}catch(e){}return}
   if(m.t==='mode'&&!R.on&&R.pl[0]===p&&!R.gg){R.teams^=1;lobby(R);return}
-  if(m.t==='ready'&&!R.on&&R.pl[0]!==p){p.rd=p.rd?0:1;lobby(R);return}
+  if(m.t==='ready'&&!R.on&&R.pl[0]!==p){if(thr(p,'rd',300,now))return;p.rd=p.rd?0:1;lobby(R);return}
   if(m.t==='cfg'&&!R.on&&R.pl[0]===p){
-    if(/^\w{1,12}$/.test(m.map))R.map=m.map;
-    if(+m.tm)R.tm=Math.max(30,Math.min(7200,+m.tm));
-    if(m.gg!=null){R.gg=m.gg?1:0;if(R.gg)R.teams=0}   // طور لعبة الأسلحة: فردي دائماً
+    if(validMap(m.map))R.map=m.map;
+    if(+m.tm)R.tm=Math.max(30,Math.min(7200,+m.tm));   // الوقت: من 30ث إلى 120 دقيقة، والزيادة/النقص يُقصّ للحد
+    if(m.kl!=null){const k=Math.floor(+m.kl);R.kl=Number.isFinite(k)&&k>0?Math.max(1,Math.min(KL_MAX,k)):0}   // 0/فاضي = بدون حد
+    if(m.gg!=null){R.gg=m.gg?1:0;if(R.gg){R.teams=0;R.op=0}}   // طور لعبة الأسلحة: فردي دائماً (ويلغي الوضع المفتوح)
+    if(m.op!=null){R.op=m.op&&!R.gg?1:0}   // الوضع المفتوح: ذخيرة وقنابل بلا نهاية + العتاد يتغير بأي وقت
     lobby(R);return}
   // خروج من القيم الشغال إلى الغرفة (يبقى في الغرفة)
   if(m.t==='quit'){if(R.on&&p.im){out(R,p);lobby(R)}return}
   if(m.t==='go'&&R.pl[0]===p&&!R.on){
-    if(m.gg!=null)R.gg=m.gg?1:0;if(R.gg)R.teams=0;
+    if(m.gg!=null)R.gg=m.gg?1:0;if(R.gg){R.teams=0;R.op=0}
+    if(m.op!=null)R.op=m.op&&!R.gg?1:0;
     if(R.pl.length<2)return send(p,{t:'warn',m:'تحتاج لاعبين اثنين على الأقل'});
     if(R.pl.some(x=>x!==p&&!x.rd))return send(p,{t:'warn',m:'لازم كل اللاعبين يضغطون مستعد'});
     if(R.teams&&!(R.pl.some(x=>x.s<PER)&&R.pl.some(x=>x.s>=PER)))return send(p,{t:'warn',m:'لازم يكون لاعب واحد على الأقل بكل فريق'});
-    if(/^\w{1,12}$/.test(m.map))R.map=m.map;
+    if(validMap(m.map))R.map=m.map;
     R.tm=Math.max(30,Math.min(7200,+m.tm||R.tm||120));R.on=1;R.t0=now;
-    R.pl.forEach(x=>{x.hp=100;x.ld=0;x.al=1;x.k=0;x.d=0;x.pts=0;x.free=1;x.lh=0;x.im=1;x.pm=1;x.rd=0;x.am={};x.cr=0;x.rlw=0;x.mv=[];x.pkl=Object.assign({},x.pk);x.wlk=x.wl?x.wl.slice():null;x.gi=R.gg?{}:grStart(x);x.lv=0;if(R.gg)x.wlk=[GG[0]];x.gl={};x.gn=0;x.glt=0;x.st=0;x.hist=[]});   // بيركات الجولة تتجمّد هنا
-    bcast(R,{t:'start',map:R.map,tm:R.tm,teams:R.teams,gg:R.gg|0,lad:R.gg?GG:undefined,pl:info(R)});
-    R.timer=setTimeout(()=>endRound(R),R.tm*1000);return}
+    R.pl.forEach(x=>{x.hp=100;x.ld=0;x.al=1;x.k=0;x.d=0;x.pts=0;x.free=1;x.lh=0;x.im=1;x.pm=1;x.rd=0;x.am={};x.fs={};x.vb=0;x.cr=0;x.rlw=0;x.pkl=Object.assign({},x.pk);x.wlk=x.wl?x.wl.slice():null;x.gi=R.gg?{}:grStart(x);x.lv=0;if(R.gg)x.wlk=[GG[0]];x.gl={};x.glt=0;x.st=0;x.hist=[];x.gq=null;x.gu=0;x.gwin=GEAR_START;x.pr=PRE?1:0;x.rdy=0;x.go=0;x.tp=0});   // بيركات الجولة تتجمّد هنا
+    R.ph=PRE?1:3;R.tg=PRE?0:now;R.tl0=PRE?0:now;R.ord=null;
+    bcast(R,{t:'start',map:R.map,tm:R.tm,teams:R.teams,gg:R.gg|0,op:R.op|0,lad:R.gg?GG:undefined,pl:info(R),...(PRE?{pre:1}:{})});
+    if(PRE)armPre(R);else R.timer=setTimeout(()=>endRound(R),R.tm*1000);return}
   if(!R.on||!p.im)return;
+  // قبل live: لا ضرر ولا قنابل ولا صواريخ (العميل ما يرسلها أصلاً، وهذا حماية من الغش)، وطلقات التجربة ما تقفل مهلة تبديل العتاد
+  if(p.pr&&(m.t==='hit'||m.t==='rk'||m.t==='rb'||m.t==='gr'||m.t==='gh'||m.t==='gb'||m.t==='gf'))return;
+  if(!p.pr&&p.al&&(m.t==='hit'||m.t==='rk'||m.t==='gr'||(m.t==='fx'&&m.k==='shot')))gearLock(p);
+  // rdy: جوال هذا اللاعب حمّل الخريطة وجاهز. مرحلة 1: نسجّله ونبدأ لما الكل يجهز. بعد go: اللي بالقائمة ويرسل rdy ثاني (ضاع عنده go) نعيد له go، واللي تأخر ينتظر live الجماعي. بعد live: يوصله live مباشرة
+  if(m.t==='rdy'){if(!PRE||thr(p,'rdy',250,now))return;
+    if(R.ph===1){if(!p.rdy){p.rdy=1;armPre(R);preCheck(R)}}
+    else if(R.ph===2){p.rdy=1;if(p.go&&now-(p.gst||0)>1500)sendGo(R,p,now)}
+    else if(R.ph===3){p.rdy=1;if(p.pr)goLive(p,now);else send(p,{t:'live'})}
+    return}
+  if(m.t==='gear'){if(R.gg||thr(p,'gear',150,now))return;
+    if(m.cancel){p.gq=null;return}
+    const wl=cleanWl(m.wl),n=m.n|0;if(!wl||wl.length!==2||n<0||n>9)return;
+    const g={n,wl,pk:cleanPk(m.pk)};
+    if(R.op||gearOpen(p,now)){p.gq=null;gearApply(R,p,g);grReset(p)}else{p.gq=g;send(p,{t:'gear',n,q:1})}
+    return}
   if(m.t==='s'&&p.al){
     let{x,z,yw,pt,st}=m;if(![x,z,yw,pt].every(Number.isFinite))return;
     let y=Number.isFinite(m.y)?Math.max(0,Math.min(30,m.y)):0;
+    // بعد go الجوال ينقل نفسه لنقطة الظهور المحسوبة عنده من ord: نقبل بس نقاط الظهور الحقيقية (بدون فحص سرعة/جدران)، ونتجاهل المواقع القديمة اللي كانت بالطريق
+    if(p.tp>now){const md=mapData(R.map);let ok=1;
+      if(md&&md.sp.length){ok=0;for(const q of md.sp)if(Math.hypot(q[0]-x,q[1]-z)<=SPAWN_R){ok=1;break}}
+      if(!ok)return;
+      p.free=0;p.x=x;p.z=z;p.y=y;p.ls=now;p.tk=4;p.vio=0;p.st=0;p.hist=[{t:now,x,z,st:0}];
+      bm(R,{t:'s',id:p.id,x:+x.toFixed(2),z:+z.toFixed(2),y:+y.toFixed(2),yw,pt,st:0},p);return}
     let fix=0;
     // أول موقع بعد الظهور/بداية الجولة لازم يكون قرب نقطة ظهور حقيقية (لو بيانات الخريطة موجودة) وإلا نرجّعه لأقرب وحدة
     if(p.free){const md=mapData(R.map);if(md&&md.sp.length){let bd=1e9,bx=0,bz=0;for(const q of md.sp){const d=Math.hypot(q[0]-x,q[1]-z);if(d<bd){bd=d;bx=q[0];bz=q[1]}}if(bd>SPAWN_R){x=bx;z=bz;fix=1}}}
@@ -266,58 +381,63 @@ function handle(p,m){
       p.tk-=d;
       if(p.vio>3&&now-(p.fixT||0)>400){fix=1;p.vio=0;p.fixT=now}
     }else p.tk=4;
+    if(!p.free&&MOVE_WALLS&&wallBetween(mapData(R.map),[p.x,(p.y||0)+.5,p.z],[x,y+.5,z])){x=p.x;z=p.z;y=p.y||0;p.vio=(p.vio||0)+1;if(p.vio>2&&now-(p.fixT||0)>400){fix=1;p.fixT=now;p.vio=0}}   // ما يخترق جدار
+    if(p.free){if(p.gwin>0&&!p.pr){p.gu=now+p.gwin+GEAR_LAG;p.gwin=0;p.gx=x;p.gz=z}}
+    else if(now<(p.gu||0)&&Math.hypot(x-p.gx,z-p.gz)>GEAR_MOVE)p.gu=0;
     p.free=0;p.x=x;p.z=z;p.y=y;p.ls=now;st=cleanSt(st);p.st=st;
     const hs=p.hist||(p.hist=[]);hs.push({t:now,x,z,st});while(hs.length>2&&now-hs[0].t>1200)hs.shift();
     if(fix)send(p,{t:'fix',x:+x.toFixed(2),z:+z.toFixed(2)});   // يرجّع الغشاش لمكانه الحقيقي
     bm(R,{t:'s',id:p.id,x:+x.toFixed(2),z:+z.toFixed(2),y:+y.toFixed(2),yw,pt,st},p);return}
   // أصوات اللاعب (طلقة/قفز/نزول/تعبئة): السيرفر يمرّرها للباقي بمكانه الحقيقي المعروف عنده
   if(m.t==='fx'&&p.al){
-    if(!{shot:1,jump:1,land:1,reload:1}[m.k])return;
-    if(m.k==='shot'||m.k==='reload'){const w=WM[m.w]?m.w:'ar',Wm=WM[w],am=p.am||(p.am={});
+    if(!FXK.includes(m.k))return;
+    if(m.k==='shot'||m.k==='reload'){const w=has(WM,m.w)?m.w:'ar',Wm=WM[w],am=p.am||(p.am={});
       if(m.k==='reload'){if(!p.rlw||now>=p.rlt){p.rlw=w;p.rlt=now+Wm.rl*850}}
       else{if(p.rlw&&now>=p.rlt){am[p.rlw]=WM[p.rlw].mag;p.rlw=0}
         const left=am[w]==null?Wm.mag:am[w];
-        if(!(p.rlw===w&&now<p.rlt)&&left>0){am[w]=left-1;p.cr=Math.min(10,(p.cr||0)+1)}}}
-    const w=WP[m.w]?m.w:'ar',gap=m.k==='shot'?60000/WP[w].rpm*.5:120;
+        if(!(p.rlw===w&&now<p.rlt)&&left>0&&(R.gg||R.op||Wm.mag>=9999||((p.fs||(p.fs={}))[w]|0)<shotCap(p,w))){if(!R.op)am[w]=left-1;(p.fs||(p.fs={}))[w]=((p.fs||{})[w]|0)+1;p.cr=Math.min(10,(p.cr||0)+1)}}}
+    const w=has(WP,m.w)?m.w:'ar',gap=m.k==='shot'?60000/WP[w].rpm*.5:120;
     p.fxl=p.fxl||{};if(now-(p.fxl[m.k]||0)<gap)return;p.fxl[m.k]=now;
     bm(R,{t:'fx',id:p.id,k:m.k,w,x:+p.x.toFixed(2),z:+p.z.toFixed(2),y:+(p.y||0).toFixed(2)},p);return}
   // رمي قنبلة: السيرفر يتأكد من المخزون ومن أن نقطة الرمي قريبة من مكانك، ثم يبلّغ الباقين ليحاكوا الطيران
   if(m.t==='gr'&&p.al&&!R.gg){
-    const G=GR[m.k];if(!G||!p.gi||!(p.gi[m.k]>0))return;
+    const G=has(GR,m.k)?GR[m.k]:null;if(!G||!p.gi||!(R.op||p.gi[m.k]>0))return;
     const gid=m.gid|0;if(gid<=0||(p.gl&&p.gl[gid]))return;
     if(now-(p.glt||0)<400)return;
     const v=[m.x,m.y,m.z,m.vx,m.vy,m.vz];if(!v.every(Number.isFinite))return;
     if(Math.hypot(m.vx,m.vy,m.vz)>G.spd+2.6||Math.hypot(m.x-p.x,m.z-p.z)>4||m.y<-1||m.y>30)return;
     if(m.y<(p.y||0)-.5||m.y>(p.y||0)+2.4)return;      // نقطة الرمي لازم تكون عند يد اللاعب (عين واقف 1.6م + قفزة) مو بارتفاع مزوّر: الارتفاع يطوّل زمن الطيران ويزيد المدى
-    p.glt=now;p.gi[m.k]--;p.gl=p.gl||{};
+    p.glt=now;if(!R.op)p.gi[m.k]--;p.gl=p.gl||{};
     for(const k of Object.keys(p.gl))if(now-p.gl[k].t>(GR[p.gl[k].k].life||0)+20000)delete p.gl[k];
     const vh=Math.hypot(m.vx,m.vz),tl=(m.vy+Math.sqrt(m.vy*m.vy+19.6*Math.max(0,m.y-.045)))/9.8;
-    p.gl[gid]={k:m.k,t:now,x:m.x,y:m.y,z:m.z,vh,tl,Lf:vh*tl,ym:m.y+(m.vy>0?m.vy*m.vy/19.6:0)};
+    p.gl[gid]={k:m.k,t:now,x:m.x,y:m.y,z:m.z,vx:m.vx,vz:m.vz,vh,tl,Lf:vh*tl,ym:m.y+(m.vy>0?m.vy*m.vy/19.6:0)};
     bm(R,{t:'gr',id:p.id,gid,k:m.k,x:+m.x.toFixed(2),y:+m.y.toFixed(2),z:+m.z.toFixed(2),vx:+m.vx.toFixed(2),vy:+m.vy.toFixed(2),vz:+m.vz.toFixed(2)},p);return}
   // اصطدام قنبلة في الجو بجسم لاعب: ترتد وتدمجه 15 (غير ضرر انفجارها). الرامي يبلّغ، والسيرفر يتحقق: القنبلة له وما انفجرت وما هي mine،
   // والهدف خصم حي، ولكل قنبلة ضربة وحدة على كل هدف، وبعده عن نقطة الرمي ما يتعدى اللي تقطعه القنبلة بالوقت اللي مضى
   if(m.t==='gh'){
     const g=p.gl&&p.gl[m.gid|0];if(!g||g.done)return;const G=GR[g.k];if(!G||g.k==='mine')return;
     const el=now-g.t;if(el<0||el>G.fuse+500)return;
-    const tg=R.pl.find(x=>x.id===m.id);if(!tg||tg===p||!tg.im||!tg.al)return;
+    const tg=R.pl.find(x=>x.id===m.id);if(!tg||tg===p||!tg.im||!tg.al||tg.pr)return;
     if(R.teams&&tg.t===p.t)return;
     g.dh=g.dh||{};if(g.dh[tg.id])return;
-    if(Math.hypot(tg.x-g.x,tg.z-g.z)>Math.min(grReach(g,G,el),g.vh*(el/1000+.3)+2.5))return;
+    if(Math.hypot(tg.x-g.x,tg.z-g.z)>Math.min(grReach(g,G),g.vh*(el/1000+.3)+2.5))return;
     g.dh[tg.id]=1;nade(R,p,tg,DIRECT_HIT,now);return}
   // انفجار قنبلتي: الرامي يرسل مكان الانفجار وقائمة من يطالهم (مع خط رؤية)، والسيرفر يعيد حساب المسافة من أماكنهم عنده
   if(m.t==='gb'){
     const g=p.gl&&p.gl[m.gid|0];if(!g||g.done)return;const G=GR[g.k];
     const el=now-g.t;if(el<(G.arm||G.fuse-500)||el>(G.life||G.fuse)+8000)return;
     const bx=+m.x,by=+m.y,bz=+m.z;if(![bx,by,bz].every(Number.isFinite)||by<-1||by>30)return;
-    if(Math.hypot(bx-g.x,bz-g.z)>grReach(g,G,el)||by>g.ym+1.5)return;      // أبعد من اللي تقدر تقطعه بسرعتها/جاذبيتها = غش
+    if(Math.hypot(bx-g.x,bz-g.z)>grReach(g,G)||by>g.ym+1.5)return;
+    {const dd=Math.hypot(bx-g.x,bz-g.z);if(dd>8&&g.vh>.5&&((bx-g.x)*g.vx+(bz-g.z)*g.vz)/(dd*g.vh)<.5)return}   // الانفجار البعيد لازم يكون باتجاه الرمية (كان ينفع تفجّرها فوق أي عدو ضمن المدى)      // أبعد من اللي تقدر تقطعه بسرعتها/جاذبيتها = غش
     g.done=1;
     bm(R,{t:'gx',id:p.id,gid:m.gid|0,k:g.k,x:+bx.toFixed(2),y:+by.toFixed(2),z:+bz.toFixed(2)},p);
     if(G.fire){g.fire={x:bx,y:by,z:bz,end:now+G.dur,last:0,n:{}};return}   // النار: الضرر يجي لاحقاً من رسائل gf (كل نص ثانية)
-    const ids=Array.isArray(m.hits)?m.hits.slice(0,8):[];
+    const ids=Array.isArray(m.hits)?[...new Set(m.hits)].slice(0,8):[];
     for(const id of ids){
-      const tg=R.pl.find(x=>x.id===id);if(!tg||!tg.im||!tg.al)continue;
+      const tg=R.pl.find(x=>x.id===id);if(!tg||!tg.im||!tg.al||tg.pr)continue;
       if(tg!==p&&R.teams&&tg.t===p.t)continue;
       const d=Math.hypot(tg.x-bx,tg.z-bz,bodyY(tg)-by);if(d>G.r+1.5)continue;
+      if(g.k!=='smoke'&&wallBetween(mapData(R.map),[bx,by,bz],[tg.x,bodyY(tg),tg.z]))continue;   // جدار بين الانفجار والهدف
       if(g.k==='frag'){let dmg=0;for(const t of G.tiers)if(d<=t[0]){dmg=t[1];break}if(dmg>0)nade(R,p,tg,dmg,now,'x')}
       else if(g.k==='mine'){if(d<=G.r)nade(R,p,tg,G.dmg,now,'x')}
       else if(g.k==='conc')send(tg,{t:'cc',dur:+(G.dur*Math.max(.25,1-d/G.r)).toFixed(2)})
@@ -327,9 +447,9 @@ function handle(p,m){
   if(m.t==='gf'){
     const g=p.gl&&p.gl[m.gid|0],F=g&&g.fire;if(!F)return;const G=GR[g.k];
     if(now>F.end+700||now-F.last<400)return;F.last=now;
-    const ids=Array.isArray(m.hits)?m.hits.slice(0,8):[];
+    const ids=Array.isArray(m.hits)?[...new Set(m.hits)].slice(0,8):[];
     for(const id of ids){
-      const tg=R.pl.find(x=>x.id===id);if(!tg||!tg.im||!tg.al)continue;
+      const tg=R.pl.find(x=>x.id===id);if(!tg||!tg.im||!tg.al||tg.pr)continue;
       if(tg!==p&&R.teams&&tg.t===p.t)continue;
       const dx=tg.x-F.x,dz=tg.z-F.z,ty=tg.y||0;
       const inn=G.fire==='floor'?(Math.hypot(dx,dz)<=G.r+1&&Math.abs(ty-F.y)<2.5):(Math.hypot(dx,dz,bodyY(tg)-F.y)<=G.r+1.5);
@@ -348,7 +468,7 @@ function handle(p,m){
     const dl=Math.hypot(m.dx,m.dy,m.dz);if(dl<.5||dl>1.5)return;
     p.cr--;p.rkt=now;p.rk=p.rk||{};
     for(const k of Object.keys(p.rk))if(now-p.rk[k].t>RK.life+15000)delete p.rk[k];
-    p.rk[rid]={t:now,x:m.x,y:m.y,z:m.z};
+    p.rk[rid]={t:now,x:m.x,y:m.y,z:m.z,dx:m.dx/dl,dz:m.dz/dl};
     bm(R,{t:'rk',id:p.id,rid,x:+m.x.toFixed(2),y:+m.y.toFixed(2),z:+m.z.toFixed(2),dx:+(m.dx/dl).toFixed(3),dy:+(m.dy/dl).toFixed(3),dz:+(m.dz/dl).toFixed(3)},p);return}
   // انفجار صاروخي: الرامي يرسل مكان الانفجار وقائمة من يطالهم (مع خط رؤية)، والسيرفر يعيد حساب المسافة من أماكنهم عنده ويتحقق إن الصاروخ ما قطع أكثر من سرعته بالوقت اللي مضى
   if(m.t==='rb'){
@@ -356,21 +476,25 @@ function handle(p,m){
     const el=now-g.t;if(el<0||el>RK.life+1500)return;
     const bx=+m.x,by=+m.y,bz=+m.z;if(![bx,by,bz].every(Number.isFinite)||by<-3||by>30)return;
     if(Math.hypot(bx-g.x,bz-g.z)>RK.spd*(el/1000+.3)+3)return;
-    g.done=1;
+    {const hl=Math.hypot(g.dx,g.dz);if(hl>.2){const ux=g.dx/hl,uz=g.dz/hl,vx=bx-g.x,vz=bz-g.z,al=vx*ux+vz*uz,pp=Math.abs(vx*uz-vz*ux);if(al<-2||pp>3+.05*Math.max(0,al))return}   // الصاروخ يمشي بخط اتجاه الإطلاق (الجاذبية رأسية بس)
+      if(wallBetween(mapData(R.map),[g.x,g.y,g.z],[bx,by,bz]))return}
+    g.done=1;let kc=0;
     bm(R,{t:'rx',id:p.id,rid:m.rid|0,x:+bx.toFixed(2),y:+by.toFixed(2),z:+bz.toFixed(2)},p);
-    const ids=Array.isArray(m.hits)?m.hits.slice(0,8):[];
+    const ids=Array.isArray(m.hits)?[...new Set(m.hits)].slice(0,8):[];
     for(const id of ids){
-      const tg=R.pl.find(x=>x.id===id);if(!tg||!tg.im||!tg.al)continue;
+      const tg=R.pl.find(x=>x.id===id);if(!tg||!tg.im||!tg.al||tg.pr)continue;
       if(tg!==p&&R.teams&&tg.t===p.t)continue;
       const d=Math.hypot(tg.x-bx,tg.z-bz,bodyY(tg)-by);if(d>RK.r+1.5)continue;
+      if(wallBetween(mapData(R.map),[bx,by,bz],[tg.x,bodyY(tg),tg.z]))continue;
       let dmg=0;for(const t of RK.tiers)if(d<=t[0]){dmg=t[1];break}
-      if(dmg>0)nade(R,p,tg,dmg,now,'x')}
+      if(dmg>0&&nade(R,p,tg,dmg,now,'x'))kc=1}
+    if(kc)ggKill(R,p);   // قتلة صاروخ تقدّم السلّم بطور لعبة الأسلحة (كان اللاعب يعلق عند درجة RPG)
     return}
   if(m.t==='hit'&&p.al){
-    const tg=R.pl.find(x=>x.id===m.id);if(!tg||tg===p||!tg.al||!tg.im)return;
+    const tg=R.pl.find(x=>x.id===m.id);if(!tg||tg===p||!tg.al||!tg.im||tg.pr)return;
     if(R.teams&&tg.t===p.t)return;
     if(!wOK(p,m.w))return;   // سلاح مو بتجهيزك
-    const W=WP[m.w]||WP.ar;if(W.rocket)return;if(now-p.lh<60000/W.rpm*.7)return;
+    if(!has(WP,m.w))return;const W=WP[m.w];if(W.rocket)return;if(now-p.lh<60000/W.rpm*.7)return;
     // تعويض التأخير: نرجّع مكان الهدف للوقت اللي كان الرامي يشوفه (بنق + تأخير العرض)
     const lt=Math.max(0,Math.min(500,+m.lt||0)),T=now-lt,hs=tg.hist||[];let gx=tg.x,gz=tg.z;
     if(hs.length){if(T<=hs[0].t){gx=hs[0].x;gz=hs[0].z}else for(let i=hs.length-1;i>=0;i--){if(hs[i].t<=T){const a=hs[i],b=hs[i+1];if(b){const f=(T-a.t)/Math.max(1,b.t-a.t);gx=a.x+(b.x-a.x)*f;gz=a.z+(b.z-a.z)*f}else{gx=a.x;gz=a.z}break}}}
@@ -393,19 +517,21 @@ function handle(p,m){
     if((p.cr||0)<=0)return;p.cr--;                                                   // كل إصابة لازم لها طلقة (ذخيرة/تعبئة محسوبة)
     p.lh=now;const hd=zn===2?1:0,
       dmg=W.dmg*(W.pel?Math.max(1,Math.min(W.pel,m.n|0)):1)*rangeK(W,dist)*zoneK(W,zn);   // الضرر = ضرر السلاح × (عدد الخرطوش اللي أصابت للشوتقن، m.n) × نقص المسافة × منطقة الجسم
+    if(!Number.isFinite(dmg)||dmg<=0)return;
     tg.hp=hpNow(tg,now)-dmg;tg.ld=now;
     if(tg.hp<=0){tg.hp=0;tg.al=0;p.k++;p.pts=(p.pts|0)+killPts(p);vulture(p,now);tg.d++;grClear(R,tg);
-      send(tg,{t:'hp',hp:0});send(p,{t:'hm',head:hd,kill:1});bm(R,{t:'die',id:tg.id,by:p.id});ggKill(R,p);
-      setTimeout(()=>{if(tg.R===R&&R.on&&tg.im){tg.al=1;tg.hp=100;tg.ld=0;tg.free=1;tg.am={};tg.cr=0;tg.rlw=0;tg.mv=[];tg.st=0;tg.hist=[];grReset(tg)}},3000)}
+      send(tg,{t:'hp',hp:0});send(p,{t:'hm',head:hd,kill:1});bm(R,{t:'die',id:tg.id,by:p.id});ggKill(R,p);klCheck(R);
+      setTimeout(()=>{if(tg.R===R&&R.on&&R.t0===t0&&tg.im){tg.al=1;tg.hp=100;tg.ld=0;tg.free=1;tg.am={};tg.fs={};tg.vb=0;tg.cr=0;tg.rlw=0;tg.st=0;tg.hist=[];gearRespawn(R,tg);grReset(tg)}},3000)}
     else{send(tg,{t:'hp',hp:Math.round(tg.hp)});send(p,{t:'hm',head:hd,kill:0})}}
 }
-wss.on('connection',ws=>{
-  let p={id:'p'+nid++,ws,pk:{b:'',g:'',r:''},n:'لاعب',t:0,x:0,z:-300,hp:100,ld:0,al:1,k:0,d:0,lh:0,ls:Date.now(),free:1,R:null,mc:0,live:1,rd:0,im:0,pm:0};
-  ws.on('pong',()=>{p.live=1});
+wss.on('connection',(ws,req)=>{
+  const ip=clientIp(req);if(!allowConn(ws,req,ip))return;
+  let p={id:'p'+nid++,ws,pk:{b:'',g:'',r:''},n:'لاعب',t:0,x:0,z:-300,hp:100,ld:0,al:1,k:0,d:0,lh:0,ls:Date.now(),free:1,R:null,mc:0,rd:0,im:0,pm:0};
+  ws.P=p;p.ip=ip;
   ws.on('message',raw=>{if(++p.mc>200)return;let m;try{m=JSON.parse(raw)}catch(e){return}if(!m||typeof m!=='object')return;
-    if(m.t==='join'&&m.rj&&!p.R){const o=resume(p,m);if(o){p=o;return}   // صار هذا الاتصال يمثّل اللاعب القديم
+    if(m.t==='join'&&m.rj&&!p.R){const o=resume(p,m);if(o){p=o;ws.P=o;return}   // صار هذا الاتصال يمثّل اللاعب القديم
       if(m.code&&!rooms.get(String(m.code)))return send(p,{t:'err',m:'الغرفة غير موجودة',rj:1})}
-    handle(p,m)});
+    try{handle(p,m)}catch(e){console.error('handler error',m&&m.t,e&&e.stack||e)}});
   ws.on('close',()=>{
     if(p.ws!==ws)return;   // اتصال قديم انستبدل: ما نسوي شي
     // انقطاع وسط جولة: نعطيه مهلة يرجع (rj) بدل ما نطلّعه فوراً ونحسبها خسارة وننهي الجولة
@@ -413,7 +539,6 @@ wss.on('connection',ws=>{
     leave(p)});
   ws.on('error',()=>{});
 });
-setInterval(()=>wss.clients.forEach(ws=>{}),1e9).unref();
-setInterval(()=>{for(const R of rooms.values())R.pl.forEach(p=>p.mc=0)},1000);
+setInterval(()=>{wss.clients.forEach(ws=>{if(ws.P)ws.P.mc=0});for(const R of rooms.values())R.pl.forEach(p=>p.mc=0)},1000);   // يصفّر كل الاتصالات (كان بس اللي داخل غرفة فيتعطل من خرج منها)
 setInterval(()=>wss.clients.forEach(ws=>{if(ws.dead){return ws.terminate()}ws.dead=1;ws.once('pong',()=>{ws.dead=0});try{ws.ping()}catch(e){}}),30000);
 srv.listen(process.env.PORT||3000,'0.0.0.0',()=>console.log('up'));

@@ -88,6 +88,15 @@ const cleanWl=a=>{if(!Array.isArray(a))return null;const r=[];for(const w of a.s
 const wOK=(p,w)=>p.wlk&&p.wlk.length?p.wlk.includes(w):!STRICT_LOADOUT;
 // 2) الرأس: أقل ارتفاع لنقطة الإصابة فوق قدم الهدف (الواقف طوله ~1.8م). أقل منه تنحسب صدر. عدّله حسب حجم اللاعب بالعميل
 const HEAD_Y=1.45;
+// 2ب) وضعية الهدف (st من رسالة s، مطابق لـ player.gd: 0 واقف | 1 جالس | 2 منبطح). صناديق الإصابة عند العميل ملصوقة بالعظام (bot.gd) فتتبع الوضعية:
+//    واقف: الرأس 1.64 الصدر 1.29 البطن 0.99 | جالس: الحوض ينزل 0.38 (bot_skin.gd CROUCH_DROP) فالرأس ~1.26 الصدر ~0.91 البطن ~0.61
+//    منبطح: الجسم يدور 1.5 راديان حول القدمين (PRONE_ANGLE) ويرتفع 0.17: كل الجسم بين الأرض و~0.6م، والرأس ~1.64م قدّام القدمين
+//    hd أقل ارتفاع للرأس | body أقل ارتفاع للصدر/البطن | leg أعلى ارتفاع للرجل | top أعلى نقطة بالجسم | far أبعد نقطة إصابة أفقياً عن القدمين | hf أقل بعد أفقي للرأس
+const STN=[{hd:HEAD_Y,body:.5,leg:1.15,top:2.4,far:1.8,hf:0},
+  {hd:1.05,body:.38,leg:.85,top:1.9,far:1.9,hf:0},
+  {hd:-1,body:-1,leg:.7,top:.95,far:2.6,hf:1.1}];
+const cleanSt=v=>v===1||v===2?v:0;
+const bodyY=tg=>(tg.y||0)+[1,.65,.3][tg.st|0];   // وسط الجسم تقريباً (لمسافة الانفجارات)
 // 3) الجدران + نقاط الظهور: السيرفر يقرأ maps/<اسم الخريطة>.json (يصدّره سكربت export_collision.gd من العميل): boxes=[cx,cy,cz,hx,hy,hz,yaw] وspawns=[[x,z],...]
 //    لو الملف مو موجود تتعطل هالفحوصات فقط (ما تنكسر اللعبة)
 const MAPD={};const SPAWN_R=8;
@@ -166,7 +175,7 @@ function nade(R,p,tg,dmg,now,ty){   // ty: 'x' متفجرات (frag/mine) | 'f' 
   if(tg.hp<=0){tg.hp=0;tg.al=0;tg.d++;if(tg!==p){p.k++;p.pts=(p.pts|0)+killPts(p);vulture(p,now)}grClear(R,tg);
     send(tg,{t:'hp',hp:0});if(tg!==p)send(p,{t:'hm',head:0,kill:1});
     bm(R,{t:'die',id:tg.id,by:tg===p?'':p.id});
-    setTimeout(()=>{if(tg.R===R&&R.on&&tg.im){tg.al=1;tg.hp=100;tg.ld=0;tg.free=1;tg.am={};tg.cr=0;tg.rlw=0;tg.mv=[];grReset(tg)}},3000)}
+    setTimeout(()=>{if(tg.R===R&&R.on&&tg.im){tg.al=1;tg.hp=100;tg.ld=0;tg.free=1;tg.am={};tg.cr=0;tg.rlw=0;tg.mv=[];tg.st=0;tg.hist=[];grReset(tg)}},3000)}
   else{send(tg,{t:'hp',hp:Math.round(tg.hp)});if(tg!==p)send(p,{t:'hm',head:0,kill:0})}}
 function endRound(R){if(!R.on)return;R.on=0;clearTimeout(R.timer);
   if(R.gg&&!R.ggw){const pm=R.pl.filter(p=>p.pm);if(pm.length){const mx=Math.max(...pm.map(p=>p.lv|0)),top=pm.filter(p=>(p.lv|0)===mx);if(top.length===1&&mx>0)R.ggw=top[0]}}   // انتهى الوقت: الفائز أعلى درجة (لو واحد)
@@ -237,7 +246,7 @@ function handle(p,m){
     if(R.teams&&!(R.pl.some(x=>x.s<PER)&&R.pl.some(x=>x.s>=PER)))return send(p,{t:'warn',m:'لازم يكون لاعب واحد على الأقل بكل فريق'});
     if(/^\w{1,12}$/.test(m.map))R.map=m.map;
     R.tm=Math.max(30,Math.min(7200,+m.tm||R.tm||120));R.on=1;R.t0=now;
-    R.pl.forEach(x=>{x.hp=100;x.ld=0;x.al=1;x.k=0;x.d=0;x.pts=0;x.free=1;x.lh=0;x.im=1;x.pm=1;x.rd=0;x.am={};x.cr=0;x.rlw=0;x.mv=[];x.pkl=Object.assign({},x.pk);x.wlk=x.wl?x.wl.slice():null;x.gi=R.gg?{}:grStart(x);x.lv=0;if(R.gg)x.wlk=[GG[0]];x.gl={};x.gn=0;x.glt=0});   // بيركات الجولة تتجمّد هنا
+    R.pl.forEach(x=>{x.hp=100;x.ld=0;x.al=1;x.k=0;x.d=0;x.pts=0;x.free=1;x.lh=0;x.im=1;x.pm=1;x.rd=0;x.am={};x.cr=0;x.rlw=0;x.mv=[];x.pkl=Object.assign({},x.pk);x.wlk=x.wl?x.wl.slice():null;x.gi=R.gg?{}:grStart(x);x.lv=0;if(R.gg)x.wlk=[GG[0]];x.gl={};x.gn=0;x.glt=0;x.st=0;x.hist=[]});   // بيركات الجولة تتجمّد هنا
     bcast(R,{t:'start',map:R.map,tm:R.tm,teams:R.teams,gg:R.gg|0,lad:R.gg?GG:undefined,pl:info(R)});
     R.timer=setTimeout(()=>endRound(R),R.tm*1000);return}
   if(!R.on||!p.im)return;
@@ -257,10 +266,10 @@ function handle(p,m){
       p.tk-=d;
       if(p.vio>3&&now-(p.fixT||0)>400){fix=1;p.vio=0;p.fixT=now}
     }else p.tk=4;
-    p.free=0;p.x=x;p.z=z;p.y=y;p.ls=now;
-    const hs=p.hist||(p.hist=[]);hs.push({t:now,x,z});while(hs.length>2&&now-hs[0].t>1200)hs.shift();
+    p.free=0;p.x=x;p.z=z;p.y=y;p.ls=now;st=cleanSt(st);p.st=st;
+    const hs=p.hist||(p.hist=[]);hs.push({t:now,x,z,st});while(hs.length>2&&now-hs[0].t>1200)hs.shift();
     if(fix)send(p,{t:'fix',x:+x.toFixed(2),z:+z.toFixed(2)});   // يرجّع الغشاش لمكانه الحقيقي
-    bm(R,{t:'s',id:p.id,x:+x.toFixed(2),z:+z.toFixed(2),y:+y.toFixed(2),yw,pt,st:st|0},p);return}
+    bm(R,{t:'s',id:p.id,x:+x.toFixed(2),z:+z.toFixed(2),y:+y.toFixed(2),yw,pt,st},p);return}
   // أصوات اللاعب (طلقة/قفز/نزول/تعبئة): السيرفر يمرّرها للباقي بمكانه الحقيقي المعروف عنده
   if(m.t==='fx'&&p.al){
     if(!{shot:1,jump:1,land:1,reload:1}[m.k])return;
@@ -308,7 +317,7 @@ function handle(p,m){
     for(const id of ids){
       const tg=R.pl.find(x=>x.id===id);if(!tg||!tg.im||!tg.al)continue;
       if(tg!==p&&R.teams&&tg.t===p.t)continue;
-      const d=Math.hypot(tg.x-bx,tg.z-bz,(tg.y||0)+1-by);if(d>G.r+1.5)continue;
+      const d=Math.hypot(tg.x-bx,tg.z-bz,bodyY(tg)-by);if(d>G.r+1.5)continue;
       if(g.k==='frag'){let dmg=0;for(const t of G.tiers)if(d<=t[0]){dmg=t[1];break}if(dmg>0)nade(R,p,tg,dmg,now,'x')}
       else if(g.k==='mine'){if(d<=G.r)nade(R,p,tg,G.dmg,now,'x')}
       else if(g.k==='conc')send(tg,{t:'cc',dur:+(G.dur*Math.max(.25,1-d/G.r)).toFixed(2)})
@@ -323,7 +332,7 @@ function handle(p,m){
       const tg=R.pl.find(x=>x.id===id);if(!tg||!tg.im||!tg.al)continue;
       if(tg!==p&&R.teams&&tg.t===p.t)continue;
       const dx=tg.x-F.x,dz=tg.z-F.z,ty=tg.y||0;
-      const inn=G.fire==='floor'?(Math.hypot(dx,dz)<=G.r+1&&Math.abs(ty-F.y)<2.5):(Math.hypot(dx,dz,ty+1-F.y)<=G.r+1.5);
+      const inn=G.fire==='floor'?(Math.hypot(dx,dz)<=G.r+1&&Math.abs(ty-F.y)<2.5):(Math.hypot(dx,dz,bodyY(tg)-F.y)<=G.r+1.5);
       if(!inn)continue;
       F.n[id]=(F.n[id]||0)+1;if(F.n[id]>G.dur/500+2)continue;
       nade(R,p,tg,G.dps*.5,now,'f')}
@@ -353,7 +362,7 @@ function handle(p,m){
     for(const id of ids){
       const tg=R.pl.find(x=>x.id===id);if(!tg||!tg.im||!tg.al)continue;
       if(tg!==p&&R.teams&&tg.t===p.t)continue;
-      const d=Math.hypot(tg.x-bx,tg.z-bz,(tg.y||0)+1-by);if(d>RK.r+1.5)continue;
+      const d=Math.hypot(tg.x-bx,tg.z-bz,bodyY(tg)-by);if(d>RK.r+1.5)continue;
       let dmg=0;for(const t of RK.tiers)if(d<=t[0]){dmg=t[1];break}
       if(dmg>0)nade(R,p,tg,dmg,now,'x')}
     return}
@@ -371,20 +380,23 @@ function handle(p,m){
     if(W.melee&&dist>W.reach+1.5)return;                                             // الطعنة قريبة المدى: الهدف لازم يكون جنبك (مع سماح للتأخير)
     if(![m.hx,m.hy,m.hz,m.sx,m.sz].every(Number.isFinite))return;                 // لازم نقطة الإصابة ومكان الرامي
     if(Math.hypot(m.sx-p.x,m.sz-p.z)>5)return;                                       // مكان الرامي غير منطقي
-    if(Math.hypot(m.hx-gx,m.hz-gz)>1.8)return;
-    if(wallBetween(mapData(R.map),[m.sx,(p.y||0)+1.6,m.sz],[m.hx,m.hy,m.hz]))return;   // الرصاصة تخترق جدار                                       // نقطة الإصابة لازم تكون على الهدف
+    if(wallBetween(mapData(R.map),[m.sx,(p.y||0)+1.6,m.sz],[m.hx,m.hy,m.hz]))return;   // الرصاصة تخترق جدار
     const ty=tg.y||0;if(m.hy<ty-.4||m.hy>ty+2.4)return;                              // ارتفاعها ضمن جسمه
     let zn=Number.isInteger(m.part)&&m.part>=1&&m.part<=5?m.part:(m.head?2:1);if(m.head)zn=2;        // منطقة الإصابة
-    if(zn===2&&m.hy-ty<HEAD_Y)zn=1;                                                  // الرأس لازم يكون فعلاً بارتفاع الرأس وإلا يحسب صدر                                                    // الرأس ما يكون عند القدم
-    if(zn===5&&m.hy>ty+1.15)return;                                                  // الرجل ما تكون عند الصدر
-    if((zn===1||zn===3)&&m.hy<ty+.5)return;                                          // الصدر والبطن ما يكونون عند القدم
+    // الوضعية وقت الطلقة: كل الوضعيات اللي مرّ فيها الهدف من (T-350) لين الحين (الانتقال عند العميل ياخذ ~0.3ث)، وتنقبل الإصابة لو تناسب وحدة منها
+    const sts=new Set([tg.st|0]);for(const h of hs)if(h.t>=T-350)sts.add(h.st|0);
+    const rel=m.hy-ty,hr=Math.hypot(m.hx-gx,m.hz-gz);let okz=0,okh=0;
+    for(const si of sts){const S=STN[si];if(hr>S.far||rel>S.top)continue;                // نقطة الإصابة لازم تكون على جسمه بهالوضعية
+      if(zn===2){if(rel>=S.hd&&hr>=S.hf){okh=1;okz=1}else if(rel>=S.body)okz=1}      // رأس بمكان غلط ينحسب صدر (لو مكانه مقبول كصدر)
+      else if(zn===5?rel<=S.leg:(zn===1||zn===3)?rel>=S.body:1)okz=1}                 // الرجل ما تكون عند الصدر، والصدر/البطن ما يكونون عند القدم
+    if(!okz)return;if(zn===2&&!okh)zn=1;
     if((p.cr||0)<=0)return;p.cr--;                                                   // كل إصابة لازم لها طلقة (ذخيرة/تعبئة محسوبة)
     p.lh=now;const hd=zn===2?1:0,
       dmg=W.dmg*(W.pel?Math.max(1,Math.min(W.pel,m.n|0)):1)*rangeK(W,dist)*zoneK(W,zn);   // الضرر = ضرر السلاح × (عدد الخرطوش اللي أصابت للشوتقن، m.n) × نقص المسافة × منطقة الجسم
     tg.hp=hpNow(tg,now)-dmg;tg.ld=now;
     if(tg.hp<=0){tg.hp=0;tg.al=0;p.k++;p.pts=(p.pts|0)+killPts(p);vulture(p,now);tg.d++;grClear(R,tg);
       send(tg,{t:'hp',hp:0});send(p,{t:'hm',head:hd,kill:1});bm(R,{t:'die',id:tg.id,by:p.id});ggKill(R,p);
-      setTimeout(()=>{if(tg.R===R&&R.on&&tg.im){tg.al=1;tg.hp=100;tg.ld=0;tg.free=1;tg.am={};tg.cr=0;tg.rlw=0;tg.mv=[];grReset(tg)}},3000)}
+      setTimeout(()=>{if(tg.R===R&&R.on&&tg.im){tg.al=1;tg.hp=100;tg.ld=0;tg.free=1;tg.am={};tg.cr=0;tg.rlw=0;tg.mv=[];tg.st=0;tg.hist=[];grReset(tg)}},3000)}
     else{send(tg,{t:'hp',hp:Math.round(tg.hp)});send(p,{t:'hm',head:hd,kill:0})}}
 }
 wss.on('connection',ws=>{

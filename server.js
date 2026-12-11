@@ -68,7 +68,7 @@ const WP={
   rpg:{rpm:40,dmg:300,auto:0,r0:999,r1:1000,mn:1,hs:1,lm:1,rocket:1},
   // الخانة الخفيفة (قريبة المدى): كل طعنة ضرر ثابت 100 بدون نقص مسافة أو منطقة جسم، والهجمة = طعنتان ورا بعض. reach = أقصى مدى بالمتر
   knife:{rpm:200,dmg:100,auto:1,r0:999,r1:1000,mn:1,hs:1,lm:1,melee:1,reach:1.7},
-  spear:{rpm:200,dmg:100,auto:1,r0:999,r1:1000,mn:1,hs:1,lm:1,melee:1,reach:2.7}};
+  spear:{rpm:200,dmg:100,auto:1,r0:999,r1:1000,mn:1,hs:1,lm:1,melee:1,reach:2.3}};
 const WM={ak:{mag:30,rl:2.5},ar:{mag:30,rl:2},smg:{mag:35,rl:1.8},snp:{mag:5,rl:2.8},r1:{mag:30,rl:1.9},r2:{mag:30,rl:2.6},ak74:{mag:30,rl:2.1},m249:{mag:100,rl:5.2},benelli:{mag:7,rl:3.4},remington:{mag:6,rl:4.2},mosin:{mag:5,rl:2.6},m200:{mag:7,rl:3.4},magnum:{mag:6,rl:2.8},varyag:{mag:17,rl:1.7},rpg:{mag:1,rl:3.8},knife:{mag:9999,rl:0},spear:{mag:9999,rl:0}};
 // مناطق الجسم: 1 صدر، 2 رأس، 3 بطن، 4 يد (أو السلاح)، 5 رجل
 const BELLY=.92;

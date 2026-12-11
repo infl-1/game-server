@@ -396,6 +396,7 @@ function handle(p,m){
     return}
   if(m.t==='s'&&p.al){
     let{x,z,yw,pt,st}=m;if(![x,z,yw,pt].every(Number.isFinite))return;
+    const ts=Number.isFinite(m.ts)?Math.max(0,Math.min(2147483647,Math.floor(m.ts))):0;   // ساعة المرسل (مللي ثانية): تُمرَّر كما هي لتنعيم حركة اللاعبين عند المستقبل
     {const mdE=mapData(R.map),EX=mdE&&mdE.ext||1500;yw=Math.max(-1e3,Math.min(1e3,yw));pt=Math.max(-1e3,Math.min(1e3,pt));x=Math.max(-EX,Math.min(EX,x));z=Math.max(-EX,Math.min(EX,z))}   // حدود العالم + منع أرقام ضخمة
     let y=Number.isFinite(m.y)?Math.max(0,Math.min(30,m.y)):0;
     // بعد go الجوال ينقل نفسه لنقطة الظهور المحسوبة عنده من ord: نقبل بس نقاط الظهور الحقيقية (بدون فحص سرعة/جدران)، ونتجاهل المواقع القديمة اللي كانت بالطريق
@@ -403,7 +404,7 @@ function handle(p,m){
       if(md&&md.sp.length){ok=0;for(const q of md.sp)if(Math.hypot(q[0]-x,q[1]-z)<=SPAWN_R){ok=1;break}}
       if(!ok)return;
       p.free=0;p.x=x;p.z=z;p.y=y;p.ls=now;p.tk=4;p.vio=0;p.st=0;p.hist=[{t:now,x,z,st:0}];
-      bm(R,{t:'s',id:p.id,x:+x.toFixed(2),z:+z.toFixed(2),y:+y.toFixed(2),yw,pt,st:0},p);return}
+      bm(R,{t:'s',id:p.id,x:+x.toFixed(2),z:+z.toFixed(2),y:+y.toFixed(2),yw,pt,st:0,ts},p);return}
     // التجميد قبل live: ممنوع التحرك أكثر من 1.5م عن نقطة الظهور (قبل هذا الفحص الحركة كانت مسموحة)
     if(R.ph===2&&p.go&&p.pr&&!p.free&&p.tp<=now&&Math.hypot(x-p.x,z-p.z)>1.5){send(p,{t:'fix',x:+p.x.toFixed(2),z:+p.z.toFixed(2)});return}
     let fix=0;
@@ -428,7 +429,7 @@ function handle(p,m){
     p.free=0;p.x=x;p.z=z;p.y=y;p.ls=now;st=cleanSt(st);p.st=st;
     const hs=p.hist||(p.hist=[]);hs.push({t:now,x,z,st});while(hs.length>2&&now-hs[0].t>1200)hs.shift();
     if(fix)send(p,{t:'fix',x:+x.toFixed(2),z:+z.toFixed(2)});   // يرجّع الغشاش لمكانه الحقيقي
-    bm(R,{t:'s',id:p.id,x:+x.toFixed(2),z:+z.toFixed(2),y:+y.toFixed(2),yw,pt,st},p);return}
+    bm(R,{t:'s',id:p.id,x:+x.toFixed(2),z:+z.toFixed(2),y:+y.toFixed(2),yw,pt,st,ts},p);return}
   // أصوات اللاعب (طلقة/قفز/نزول/تعبئة): السيرفر يمرّرها للباقي بمكانه الحقيقي المعروف عنده
   if(m.t==='fx'&&p.al){
     if(!FXK.includes(m.k))return;

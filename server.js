@@ -6,7 +6,7 @@ const http=require('http'),fs=require('fs'),path=require('path'),crypto=require(
 // ===== تصليحات أمنية (v88) =====
 // كل بحث بجدول بمفتاح جاي من العميل لازم يمر من has(): بدونها 'constructor' و'__proto__' و'toString' تعدّي وتخرّب الحسابات أو تطيّح السيرفر
 const has=(o,k)=>typeof k==='string'&&Object.prototype.hasOwnProperty.call(o,k);
-const FXK=['shot','jump','land','reload'];
+const FXK=['shot','jump','land','reload','shell'];
 // ===== إصلاحات v106 (كلها قابلة للتعطيل/الضبط من متغيرات البيئة) =====
 const FLY_CHECK=process.env.FLY_CHECK!=='0';                                   // كشف التحليق (يحتاج maps/*.json)
 const HS_MIN=+process.env.HS_MIN||20,HS_MAX=+process.env.HS_MAX||.85;          // كشف الرأس الدائم: بعد HS_MIN إصابة بسلاح آلي ونسبة رأس > HS_MAX تتحول الإصابة لصدر
@@ -53,10 +53,10 @@ const WP={
   ak74:{rpm:650,dmg:33,auto:1,r0:30, r1:80, mn:.7, hs:2,  lm:.76},
   // رشاش M249 (فئة الخلاطات): مطابق لـ weapons.gd — ضرر 27، 760 طلقة/د، مخزن 100، ضعيف شوي بعد 32م
   m249:{rpm:760,dmg:27,auto:1,r0:32, r1:95, mn:.66,hs:2,  lm:.78},
-  // شوتقن بينيلي M4 (فئة الشداقن): مطابق لـ weapons.gd — pel خرطوش بالطلقة وdmg ضرر الخرطوشة الوحدة (112 كامل بالصدر عن قرب)، نصف آلي
-  benelli:{rpm:115,dmg:19,auto:0,r0:7.7, r1:33, mn:.15,hs:1.5,lm:.8,pel:8},
-  // شوتقن ريمنغتون M31 مضخة (فئة الشداقن): مطابق لـ weapons.gd (DEF.remington) — pel=9 خرطوشات، dmg=14 للخرطوشة (126 كامل بالصدر عن قرب)، نصف آلي ببطء (75/د، المضخة بين كل طلقتين)
-  remington:{rpm:60,dmg:19,auto:0,r0:7.7, r1:35.2, mn:.15,hs:1.5,lm:.8,pel:9},
+  // شوتقن بينيلي M4 (فئة الشداقن، السريع): مطابق لـ weapons.gd — 8 خرطوشات × 23 ضرر = 184 عن قرب، يقتل بطلقة لين ~12م، أسرع معدل إطلاق (135/د)
+  benelli:{rpm:135,dmg:23,auto:0,r0:11, r1:38, mn:.3,hs:1.5,lm:.8,pel:8},
+  // شوتقن ريمنغتون M31 مضخة (فئة الشداقن، الثقيل): مطابق لـ weapons.gd — 9 خرطوشات × 25 = 225 عن قرب، تجمّع أضيق ومدى أبعد (طلقة وحدة تقتل لين ~15م)، بطيء (60/د)
+  remington:{rpm:60,dmg:25,auto:0,r0:13, r1:44, mn:.3,hs:1.5,lm:.8,pel:9},
   // بندقية موسين ناجانت M91/30 (السنايبرات): مطابقة لـ weapons.gd — كانت ناقصة من السيرفر فتنحسب كهجومي (إصلاح). ضرر 105: الصدر والرأس يقتلون بطلقة، والرجل/اليد بطلقتين (السنايبر 110 يقتل بالرجل)
   mosin:{rpm:57, dmg:105,auto:0,r0:450,r1:450,mn:1,  hs:3,  lm:.95},
   m200:{rpm:40, dmg:130,auto:0,r0:500,r1:500,mn:1,  hs:3,  lm:.9},
@@ -69,7 +69,7 @@ const WP={
   // الخانة الخفيفة (قريبة المدى): كل طعنة ضرر ثابت 100 بدون نقص مسافة أو منطقة جسم، والهجمة = طعنتان ورا بعض. reach = أقصى مدى بالمتر
   knife:{rpm:200,dmg:100,auto:1,r0:999,r1:1000,mn:1,hs:1,lm:1,melee:1,reach:1.7},
   spear:{rpm:200,dmg:100,auto:1,r0:999,r1:1000,mn:1,hs:1,lm:1,melee:1,reach:2.3}};
-const WM={ak:{mag:30,rl:2.5},ar:{mag:30,rl:2},smg:{mag:35,rl:1.8},snp:{mag:5,rl:2.8},r1:{mag:30,rl:1.9},r2:{mag:30,rl:2.6},ak74:{mag:30,rl:2.1},m249:{mag:100,rl:5.2},benelli:{mag:7,rl:3.4},remington:{mag:6,rl:4.2},mosin:{mag:5,rl:2.6},m200:{mag:7,rl:3.4},magnum:{mag:6,rl:2.8},varyag:{mag:17,rl:1.7},rpg:{mag:1,rl:3.8},knife:{mag:9999,rl:0},spear:{mag:9999,rl:0}};
+const WM={ak:{mag:30,rl:2.5},ar:{mag:30,rl:2},smg:{mag:35,rl:1.8},snp:{mag:5,rl:2.8},r1:{mag:30,rl:1.9},r2:{mag:30,rl:2.6},ak74:{mag:30,rl:2.1},m249:{mag:100,rl:5.2},benelli:{mag:8,rl:3.0,st:.40},remington:{mag:6,rl:4.2,st:.62},mosin:{mag:5,rl:2.6},m200:{mag:7,rl:3.4},magnum:{mag:6,rl:2.8},varyag:{mag:17,rl:1.7},rpg:{mag:1,rl:3.8},knife:{mag:9999,rl:0},spear:{mag:9999,rl:0}};
 // مناطق الجسم: 1 صدر، 2 رأس، 3 بطن، 4 يد (أو السلاح)، 5 رجل
 const BELLY=.92;
 const rangeK=(W,d)=>d<=W.r0?1:1+(W.mn-1)*Math.min(1,(d-W.r0)/Math.max(1,W.r1-W.r0));
@@ -228,6 +228,10 @@ const cleanU=u=>typeof u==='string'&&/^[a-f0-9]{32}$/.test(u)?crypto.createHash(
 const LINK_BODY=70000,ACCF=path.join(DATA_DIR,'accounts.json');
 const linkIP=new Map();
 const linkLim=(ip,kind,max,win)=>{const n=Date.now(),k=kind+ip;let e=linkIP.get(k);if(!e||n-e.t>win)e={t:n,n:0};linkIP.set(k,e);return++e.n<=max};
+// تخمين كلمة السر: العدّاد يزيد عند كل محاولة (ما يتجاوزه تخمين متوازي) ويرجع خطوة لو نجحت (الدخول الصحيح ما يحسب).
+// شبكة/جهاز دخل بنجاح قبل (آخر 30 يوم) ما يتأثر بالحد العام على البريد: مهاجم يسوي ٤٠ محاولة فاشلة من عناوين متفرقة ما يقفل صاحب الحساب المعتاد
+const linkBack=(ip,kind)=>{const e=linkIP.get(kind+ip);if(e&&e.n>0)e.n--};
+const okIP=new Map();
 setInterval(()=>{const n=Date.now();for(const[k,e]of linkIP)if(n-e.t>3600000)linkIP.delete(k)},60000).unref();
 function readBody(q,cb){let n=0,dead=0;const ch=[];q.on('data',c=>{if(dead)return;n+=c.length;if(n>LINK_BODY){dead=1;cb(null);q.destroy();return}ch.push(c)});q.on('end',()=>{if(!dead)cb(Buffer.concat(ch).toString('utf8'))});q.on('error',()=>{})}
 let FA={a:{},u:{}};if(!REMOTE)try{FA=JSON.parse(fs.readFileSync(ACCF,'utf8'))}catch(e){if(e.code!=='ENOENT')console.error('accounts.json تالف',e.message)}
@@ -291,10 +295,12 @@ function accRoute(q,r,path){
         const em=cleanE(m.email),pw=typeof m.pw==='string'&&m.pw.length<=64?m.pw:'',npw=path==='/acc/pw'?cleanP(m.npw):'';
         if(!em||!pw||(path==='/acc/pw'&&!npw))return out(400,{e:'bad'});
         const eh=ehOf(em);
-        if(!linkLim(ip+eh,'E',6,600000)||!linkLim(eh,'G',40,600000))return out(429,{e:'slow'});   // تخمين كلمة السر: 6 لكل شبكة و40 إجمالاً بكل 10 دقائق
+        const kn=okIP.get(ip+eh),known=!!kn&&Date.now()-kn<2592e6;
+        if(!linkLim(ip+eh,'E',6,600000)||(!known&&!linkLim(eh,'G',40,600000)))return out(429,{e:'slow'});   // تخمين كلمة السر الفاشل: 6 لكل شبكة و40 إجمالاً بكل 10 دقائق (الناجح لا يحسب)
         const a=await accGet(eh);
         if(!a){await scr(pw,DUMMY_SALT);return out(401,{e:'cred'})}
         if(!safeEq(await scr(pw,a.salt),a.h))return out(401,{e:'cred'});
+        linkBack(ip+eh,'E');if(!known)linkBack(eh,'G');if(okIP.size>20000)okIP.clear();okIP.set(ip+eh,Date.now());   // نجح: يرجّع المحاولة من العدّاد ويحفظ الشبكة كمعروفة
         if(path==='/acc/pw'){a.salt=rnd(16);a.h=await scr(npw,a.salt)}
         a.tok=rnd(24);await accPut(a);kickUk(a.uk,'login');                    // يلغي توكن الجهاز القديم ويطرده من غرفته
         return out(200,path==='/acc/pw'?{tok:a.tok}:{uid:a.uid,tok:a.tok,snap:a.snap||{},em:maskE(a.em)});
@@ -428,7 +434,7 @@ const lobbyNow=R=>{R.lq=0;R.lt=Date.now();if(!R.pl.length)return;bcast(R,{t:'lob
 const lobby=R=>{const w=LOBBY_MS-(Date.now()-(R.lt||0));if(w<=0){clearTimeout(R.lqt);lobbyNow(R)}else if(!R.lq){R.lq=1;R.lqt=setTimeout(()=>lobbyNow(R),w)}};
 // vulture النابش الجشع: قتلة = +50 صحة فوراً (مرة كل ثانيتين). نزيد الصحة الأساسية p.hp بدون ما نلمس p.ld فما يتأخر التعافي. الذخيرة عند العميل
 // الذخيرة الإجمالية: لكل سلاح، عدد الطلقات الممكنة بالحياة الواحدة = مخزن + احتياطي البداية (نفس حساب العميل: 4 مخازن ×1.15، والشداقن/آر بي جي أرقام ثابتة) + مكافأة النابش الجشع. تتصفّر مع كل ظهور/جولة. بدون عدّ التعبئات لأن الشداقن تتعبأ خرطوشة خرطوشة. وضع لعبة الأسلحة: بلا حد
-const RSV=w=>({benelli:35,remington:30,rpg:3}[w]??Math.round(WM[w].mag*4*1.15));
+const RSV=w=>({benelli:40,remington:36,rpg:3}[w]??Math.round(WM[w].mag*4*1.15));
 const shotCap=(p,w)=>{const m=WM[w].mag,r=RSV(w),v=p.vb|0;return m+r+v*(m+Math.ceil(r*.2)+1)};
 function vulture(p,now){if(p.pkl&&p.pkl.g==='vulture')p.vb=(p.vb|0)+1;if(!(p.pkl&&(p.pkl.g==='vulture'||p.pkl.g==='quickfix'))||!p.al||now-(p.vt||0)<2000)return;p.vt=now;p.hp=Math.min(100,p.hp+50);send(p,{t:'hl',hp:Math.round(hpNow(p,now))})}
 const hpNow=(p,t)=>Math.min(100,p.hp+25*(p.pkl&&p.pkl.r==='recover'?1.4:1)*Math.max(0,(t-p.ld-5000)/1000));   // recover تعافٍ سريع: +40%
@@ -607,11 +613,13 @@ function handle(p,m){
   // أصوات اللاعب (طلقة/قفز/نزول/تعبئة): السيرفر يمرّرها للباقي بمكانه الحقيقي المعروف عنده
   if(m.t==='fx'&&p.al){
     if(!FXK.includes(m.k))return;
-    if(m.k==='shot'||m.k==='reload'){const w=has(WM,m.w)?m.w:'ar',Wm=WM[w],am=p.am||(p.am={});
-      if(m.k==='reload'){if(!p.rlw||now>=p.rlt){p.rlw=w;p.rlt=now+Wm.rl*850}}
+    if(m.k==='shot'||m.k==='reload'||m.k==='shell'){const w=has(WM,m.w)?m.w:'ar',Wm=WM[w],am=p.am||(p.am={}),sg=!!(WP[w]&&WP[w].pel);
+      // الشوتقن يعبّي خرطوشة خرطوشة: كل خرطوشة تدخل (fx 'shell' من العميل) تزيد المخزن عند السيرفر، وما فيه قفل تعبئة (الرمي في نص التعبئة يشتغل بالخرطوش اللي دخل)
+      if(m.k==='shell'){if(sg&&now-(p.rsl||0)>=(Wm.st||.4)*600){p.rsl=now;const l=am[w]==null?Wm.mag:am[w];am[w]=Math.min(Wm.mag,l+1)}return}
+      if(m.k==='reload'){if(!sg&&(!p.rlw||now>=p.rlt)){p.rlw=w;p.rlt=now+Wm.rl*850}}
       else{if(p.rlw&&now>=p.rlt){am[p.rlw]=WM[p.rlw].mag;p.rlw=0}
         const left=am[w]==null?Wm.mag:am[w];
-        if(!(p.rlw===w&&now<p.rlt)&&left>0&&(R.gg||R.op||Wm.mag>=9999||((p.fs||(p.fs={}))[w]|0)<shotCap(p,w))){if(!R.op)am[w]=left-1;(p.fs||(p.fs={}))[w]=((p.fs||{})[w]|0)+1;p.cr=Math.min(10,(p.cr||0)+1)}}}
+        if(!(p.rlw===w&&now<p.rlt)&&left>0&&(R.gg||R.op||Wm.mag>=9999||((p.fs||(p.fs={}))[w]|0)<shotCap(p,w))){if(!R.op)am[w]=left-1;(p.fs||(p.fs={}))[w]=((p.fs||{})[w]|0)+1;if(sg){p.sb=WP[w].pel;p.sbw=w;p.sbt=now}else p.cr=Math.min(10,(p.cr||0)+1)}}}
     const w=has(WP,m.w)?m.w:'ar',gap=m.k==='shot'?60000/WP[w].rpm*.5:120;
     p.fxl=p.fxl||{};if(now-(p.fxl[m.k]||0)<gap)return;p.fxl[m.k]=now;
     bm(R,{t:'fx',id:p.id,k:m.k,w,x:+p.x.toFixed(2),z:+p.z.toFixed(2),y:+(p.y||0).toFixed(2)},p);return}
@@ -710,7 +718,7 @@ function handle(p,m){
     const tg=R.pl.find(x=>x.id===m.id);if(!tg||tg===p||!tg.al||!tg.im||tg.pr)return;
     if(R.teams&&tg.t===p.t)return;
     if(!wOK(p,m.w))return;   // سلاح مو بتجهيزك
-    if(!has(WP,m.w))return;const W=WP[m.w];if(W.rocket)return;if(now-p.lh<60000/W.rpm*.7)return;
+    if(!has(WP,m.w))return;const W=WP[m.w];if(W.rocket)return;if(!W.pel&&now-p.lh<60000/W.rpm*.7)return;   // الشوتقن: ما فيه فاصل بين دفعات خرطوش الطلقة الوحدة، الميزانية (p.sb) تضبطها
     // تعويض التأخير: نرجّع مكان الهدف للوقت اللي كان الرامي يشوفه (بنق + تأخير العرض)
     const lt=Math.max(0,Math.min(500,+m.lt||0)),T=now-lt,hs=tg.hist||[];let gx=tg.x,gz=tg.z;
     if(hs.length){if(T<=hs[0].t){gx=hs[0].x;gz=hs[0].z}else for(let i=hs.length-1;i>=0;i--){if(hs[i].t<=T){const a=hs[i],b=hs[i+1];if(b){const f=(T-a.t)/Math.max(1,b.t-a.t);gx=a.x+(b.x-a.x)*f;gz=a.z+(b.z-a.z)*f}else{gx=a.x;gz=a.z}break}}}
@@ -732,9 +740,10 @@ function handle(p,m){
     if(!okz)return;if(zn===2&&!okh)zn=1;
     // رأس دائم: بعد HS_MIN إصابة بسلاح آلي لو نسبة الرأس > HS_MAX تنحسب الإصابة صدر (يحد من الـ aimbot)
     if(W.auto&&!W.melee){if(p.ht0!==R.t0){p.ht0=R.t0;p.hn=0;p.hh=0}p.hn++;if(zn===2){if(p.hn>=HS_MIN&&p.hh/p.hn>HS_MAX){zn=1;p.sus=(p.sus|0)+1}else p.hh++}}
-    if((p.cr||0)<=0)return;p.cr--;                                                   // كل إصابة لازم لها طلقة (ذخيرة/تعبئة محسوبة)
+    let pn=1;if(W.pel){if(!(p.sb>0)||p.sbw!==m.w||now-(p.sbt||0)>3000)return;pn=Math.max(1,Math.min(p.sb,W.pel,m.n|0));p.sb-=pn}   // الشوتقن: كل طلقة لها ميزانية خرطوش (pel) تتوزع على دفعات الإصابة
+    else{if((p.cr||0)<=0)return;p.cr--}                                                   // كل إصابة لازم لها طلقة (ذخيرة/تعبئة محسوبة)
     p.lh=now;const hd=zn===2?1:0,
-      dmg=W.dmg*(W.pel?Math.max(1,Math.min(W.pel,m.n|0)):1)*rangeK(W,dist)*zoneK(W,zn);   // الضرر = ضرر السلاح × (عدد الخرطوش اللي أصابت للشوتقن، m.n) × نقص المسافة × منطقة الجسم
+      dmg=W.dmg*(W.pel?pn:1)*rangeK(W,dist)*zoneK(W,zn);   // الضرر = ضرر السلاح × (عدد الخرطوش اللي أصابت للشوتقن، m.n) × نقص المسافة × منطقة الجسم
     if(!Number.isFinite(dmg)||dmg<=0)return;
     tg.hp=hpNow(tg,now)-dmg;tg.ld=now;
     if(tg.hp<=0){tg.hp=0;tg.al=0;p.k++;p.pts=(p.pts|0)+killPts(p);vulture(p,now);tg.d++;grClear(R,tg);

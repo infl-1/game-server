@@ -119,6 +119,8 @@ const IDX=path.join(__dirname,'index.html');
 const srv=http.createServer((q,r)=>{
   if(q.url==='/healthz'){r.end('ok');return}
   if(!httpOK(clientIp(q))){r.writeHead(429);r.end('slow down');return}
+  {const pth=(q.url||'').split('?')[0];if(q.method==='POST'&&/^\/acc\/(register|login|pw|save|logout|check)$/.test(pth)){accRoute(q,r,pth);return}}
+  {const pth=(q.url||'').split('?')[0];if(q.method==='POST'&&/^\/acc\/g\/(start|poll)$/.test(pth)){gRoute(q,r,pth);return}if(q.method==='GET'&&pth==='/acc/g/cb'){gCb(q,r);return}}
   if(q.url.split('?')[0]==='/ice'){   // سيرفرات الاتصال الصوتي: STUN + (اختياري) TURN من متغيرات البيئة TURN_URLS / TURN_USER / TURN_PASS
     const l=[{urls:'stun:stun.l.google.com:19302'},{urls:'stun:stun1.l.google.com:19302'}],u=(process.env.TURN_URLS||'').split(',').map(x=>x.trim()).filter(Boolean);
     if(u.length&&process.env.TURN_SECRET){const us=(Math.floor(Date.now()/1000)+3600)+':ks';l.push({urls:u,username:us,credential:crypto.createHmac('sha1',process.env.TURN_SECRET).update(us).digest('base64')})}   // بيانات TURN مؤقتة (ساعة): coturn use-auth-secret
@@ -127,6 +129,7 @@ const srv=http.createServer((q,r)=>{
   if(q.url.split('?')[0]==='/top'){   // توب 3 بالقتلات للشاشة الرئيسية
     r.writeHead(200,{'content-type':'application/json','cache-control':'no-store','access-control-allow-origin':'*'});
     r.end(JSON.stringify(TOP.slice(0,3).map(e=>({n:e.n,k:e.k,a:e.a|0,g:e.g||''}))));return}
+  {const pth=(q.url||'').split('?')[0];if(q.method==='GET'&&(pth==='/about'||pth==='/privacy'||pth==='/terms')){infoPage(r,pth);return}}   // صفحات تطلبها قوقل لشاشة الموافقة (رئيسية، خصوصية، شروط)
   fs.readFile(IDX,(e,d)=>{if(e){r.writeHead(404);return r.end('index.html missing')}
     r.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-cache','x-content-type-options':'nosniff','referrer-policy':'no-referrer'});r.end(d)})});
 const wss=new WebSocketServer({server:srv,maxPayload:8192});
@@ -217,6 +220,177 @@ function touchDB(){dirty=1;if(!saveT)saveT=setTimeout(()=>{saveT=null;flush()},3
 process.on('uncaughtException',e=>console.error('uncaught',e&&e.stack||e));process.on('unhandledRejection',e=>console.error('unhandled',e&&e.stack||e));
 for(const sg of['SIGTERM','SIGINT'])process.on(sg,()=>{flush();process.exit(0)});
 const cleanU=u=>typeof u==='string'&&/^[a-f0-9]{32}$/.test(u)?crypto.createHash('sha256').update(u).digest('hex').slice(0,32):'';
+// ===== حسابات: بريد + كلمة سر، وجهاز واحد فقط في نفس الوقت =====
+// - الحساب مربوط بهوية اللاعب (uid) فإحصائياته وترتيبه ينتقلون معه لأي جهاز. المخزّن: scrypt لكلمة السر (ما نحفظها نفسها) + البريد
+//   (Redis: a:<sha256(email)> و au:<sha256(uid)>، وبدون Redis ملف accounts.json)
+// - أي uid مربوط بحساب لا يدخل غرفة بدون توكن الجلسة الحالية. تسجيل الدخول من جهاز جديد يلغي توكن القديم ويطرده من الغرفة
+// - ما فيه تحقق من ملكية البريد ولا "نسيت كلمة السر" (يحتاج خدمة إرسال بريد)
+const LINK_BODY=70000,ACCF=path.join(DATA_DIR,'accounts.json');
+const linkIP=new Map();
+const linkLim=(ip,kind,max,win)=>{const n=Date.now(),k=kind+ip;let e=linkIP.get(k);if(!e||n-e.t>win)e={t:n,n:0};linkIP.set(k,e);return++e.n<=max};
+setInterval(()=>{const n=Date.now();for(const[k,e]of linkIP)if(n-e.t>3600000)linkIP.delete(k)},60000).unref();
+function readBody(q,cb){let n=0,dead=0;const ch=[];q.on('data',c=>{if(dead)return;n+=c.length;if(n>LINK_BODY){dead=1;cb(null);q.destroy();return}ch.push(c)});q.on('end',()=>{if(!dead)cb(Buffer.concat(ch).toString('utf8'))});q.on('error',()=>{})}
+let FA={a:{},u:{}};if(!REMOTE)try{FA=JSON.parse(fs.readFileSync(ACCF,'utf8'))}catch(e){if(e.code!=='ENOENT')console.error('accounts.json تالف',e.message)}
+if(!FA||typeof FA.a!=='object'||typeof FA.u!=='object')FA={a:{},u:{}};
+let adirty=0,asaveT=null;
+function aflush(){if(!adirty)return;adirty=0;try{fs.mkdirSync(DATA_DIR,{recursive:true});const tmp=ACCF+'.tmp';fs.writeFileSync(tmp,JSON.stringify(FA));fs.renameSync(tmp,ACCF)}catch(e){console.error('accounts save failed',e.message);adirty=1}}
+const touchA=()=>{adirty=1;if(!asaveT)asaveT=setTimeout(()=>{asaveT=null;aflush()},1500)};
+for(const sg of['SIGTERM','SIGINT'])process.on(sg,aflush);
+const ACH=new Map(),UKM=new Map();
+const ehOf=e=>crypto.createHash('sha256').update(e).digest('hex');
+const safeEq=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.length>0&&a.length===b.length&&crypto.timingSafeEqual(Buffer.from(a),Buffer.from(b));
+async function accGet(eh){let r=ACH.get(eh);if(r)return r;
+  if(REMOTE){const v=await rcmd(['GET','a:'+eh]);if(v){try{r=JSON.parse(v)}catch(e){r=null}}}else r=FA.a[eh]||null;
+  if(r){if(ACH.size>3000)ACH.clear();ACH.set(eh,r)}return r}
+async function accPut(r,nx){
+  if(REMOTE){const x=await rcmd(nx?['SET','a:'+r.eh,JSON.stringify(r),'NX']:['SET','a:'+r.eh,JSON.stringify(r)]);if(nx&&x!=='OK')return false}
+  else{if(nx&&FA.a[r.eh])return false;FA.a[r.eh]=r;touchA()}
+  ACH.set(r.eh,r);return true}
+async function ukOwner(uk){const c=UKM.get(uk);if(c&&Date.now()-c.t<300000)return c.eh;
+  const eh=REMOTE?(await rcmd(['GET','au:'+uk])||''):(FA.u[uk]||'');
+  if(UKM.size>20000)UKM.clear();UKM.set(uk,{eh,t:Date.now()});return eh}
+async function ukBind(uk,eh){
+  if(REMOTE){const x=await rcmd(['SET','au:'+uk,eh,'NX']);if(x!=='OK')return false}
+  else{if(FA.u[uk])return false;FA.u[uk]=eh;touchA()}
+  UKM.set(uk,{eh,t:Date.now()});return true}
+async function ukUnbind(uk){if(REMOTE)await rcmd(['DEL','au:'+uk]);else{delete FA.u[uk];touchA()}UKM.delete(uk)}
+// بوابة الدخول للغرف: uid مربوط بحساب يحتاج التوكن الحالي
+async function gate(uk,tok){if(!uk)return'ok';const eh=await ukOwner(uk);if(!eh)return'ok';const a=await accGet(eh);return a&&safeEq(a.tok,String(tok||''))?'ok':'login'}
+function kickUk(uk,why){for(const R of[...rooms.values()])for(const p of[...R.pl])if(p.uk===uk){send(p,{t:'kicked',r:why||'login'});if(p.gone){clearTimeout(p.gone);p.gone=null}try{p.ws.close()}catch(e){}leave(p)}}
+// scrypt: 3 عمليات بنفس الوقت كحد أقصى (يستهلك ذاكرة ومعالج)
+let scN=0;const scW=[];
+function scr(pw,salt){return new Promise((res,rej)=>{const run=()=>{scN++;crypto.scrypt(pw,Buffer.from(salt,'hex'),32,{N:16384,r:8,p:1,maxmem:64<<20},(e,k)=>{scN--;const w=scW.shift();if(w)w();e?rej(e):res(k.toString('hex'))})};
+  if(scN<3)run();else if(scW.length>30)rej(new Error('busy'));else scW.push(run)})}
+const DUMMY_SALT='00'.repeat(16),rnd=n=>crypto.randomBytes(n).toString('hex');
+const cleanE=e=>{if(typeof e!=='string')return'';e=e.trim().toLowerCase();return e.length<=120&&/^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,24}$/.test(e)?e:''};
+const cleanP=p=>typeof p==='string'&&p.length>=8&&p.length<=64?p:'';
+const maskE=e=>{const i=e.indexOf('@');return e.slice(0,Math.min(2,i))+'***'+e.slice(i)};
+const okSnap=s=>s&&typeof s==='object'&&!Array.isArray(s)&&JSON.stringify(s).length<=50000?s:null;
+const cleanUid=u=>typeof u==='string'&&/^[a-f0-9]{32}$/.test(u)?u:'';
+function accRoute(q,r,path){
+  const ip=clientIp(q),H={'content-type':'application/json','cache-control':'no-store'},out=(c,o)=>{r.writeHead(c,H);r.end(JSON.stringify(o))};
+  readBody(q,async txt=>{
+    try{
+      if(txt===null)return out(413,{e:'big'});
+      let m;try{m=JSON.parse(txt)}catch(e){m=null}
+      if(!m||typeof m!=='object')return out(400,{e:'bad'});
+      if(path==='/acc/register'){
+        if(!linkLim(ip,'R',5,3600000))return out(429,{e:'slow'});
+        const em=cleanE(m.email),pw=cleanP(m.pw),uid=cleanUid(m.uid),sn=okSnap(m.snap)||{};
+        if(!em||!pw||!uid)return out(400,{e:'bad'});
+        const eh=ehOf(em),uk=cleanU(uid);
+        if(await accGet(eh))return out(409,{e:'exists'});
+        if(await ukOwner(uk))return out(409,{e:'uid_bound'});
+        const salt=rnd(16),h=await scr(pw,salt),tok=rnd(24),rec={eh,em,salt,h,uid,uk,snap:sn,tok,at:Date.now()};
+        if(!(await ukBind(uk,eh)))return out(409,{e:'uid_bound'});
+        if(!(await accPut(rec,true))){await ukUnbind(uk);return out(409,{e:'exists'})}
+        return out(200,{tok,em:maskE(em)});
+      }
+      if(path==='/acc/login'||path==='/acc/pw'){
+        if(!linkLim(ip,'L',20,600000))return out(429,{e:'slow'});
+        const em=cleanE(m.email),pw=typeof m.pw==='string'&&m.pw.length<=64?m.pw:'',npw=path==='/acc/pw'?cleanP(m.npw):'';
+        if(!em||!pw||(path==='/acc/pw'&&!npw))return out(400,{e:'bad'});
+        const eh=ehOf(em);
+        if(!linkLim(ip+eh,'E',6,600000)||!linkLim(eh,'G',40,600000))return out(429,{e:'slow'});   // تخمين كلمة السر: 6 لكل شبكة و40 إجمالاً بكل 10 دقائق
+        const a=await accGet(eh);
+        if(!a){await scr(pw,DUMMY_SALT);return out(401,{e:'cred'})}
+        if(!safeEq(await scr(pw,a.salt),a.h))return out(401,{e:'cred'});
+        if(path==='/acc/pw'){a.salt=rnd(16);a.h=await scr(npw,a.salt)}
+        a.tok=rnd(24);await accPut(a);kickUk(a.uk,'login');                    // يلغي توكن الجهاز القديم ويطرده من غرفته
+        return out(200,path==='/acc/pw'?{tok:a.tok}:{uid:a.uid,tok:a.tok,snap:a.snap||{},em:maskE(a.em)});
+      }
+      // الباقي يحتاج جلسة صالحة
+      const uid=cleanUid(m.uid),uk=cleanU(uid);
+      if(!uid||!linkLim(ip,'A',60,600000))return out(uid?429:400,{e:uid?'slow':'bad'});
+      const eh=await ukOwner(uk),a=eh&&await accGet(eh);
+      if(!a||!safeEq(a.tok,String(m.tok||'')))return out(401,{e:'login'});
+      if(path==='/acc/check')return out(200,{ok:1,em:maskE(a.em)});
+      if(path==='/acc/logout'){a.tok='';await accPut(a);return out(200,{ok:1})}
+      if(path==='/acc/save'){
+        const sn=okSnap(m.snap);if(!sn)return out(400,{e:'bad'});
+        if(!linkLim(uk,'S',6,60000))return out(429,{e:'slow'});
+        a.snap=sn;await accPut(a);return out(200,{ok:1});
+      }
+      out(404,{e:'nf'});
+    }catch(e){console.error('acc',path,e&&e.message||e);out(500,{e:'busy'})}
+  });
+}
+// ===== الدخول بحساب قوقل: المتصفح يسجّل عند قوقل، واللعبة تأخذ النتيجة برمز تأكيد من 6 أرقام (يمنع ربط حسابك بجهاز غيرك).
+// يحتاج متغيرات البيئة: GOOGLE_CLIENT_ID و GOOGLE_CLIENT_SECRET (عميل OAuth من نوع Web) ، والعنوان العام PUBLIC_URL (أو RENDER_EXTERNAL_URL تلقائي على Render).
+// رابط الرجوع المسجل عند قوقل: <PUBLIC_URL>/acc/g/cb
+const G_ID=process.env.GOOGLE_CLIENT_ID||'',G_SEC=process.env.GOOGLE_CLIENT_SECRET||'',G_ON=!!(G_ID&&G_SEC);
+const G_BASE=(process.env.PUBLIC_URL||process.env.RENDER_EXTERNAL_URL||'').replace(/\/$/,'');
+const G_TOKEN_URL=process.env.GOOGLE_TOKEN_URL||'https://oauth2.googleapis.com/token',G_AUTH_URL=process.env.GOOGLE_AUTH_URL||'https://accounts.google.com/o/oauth2/v2/auth';
+const GP=new Map(),G_TTL=600000;   // sid -> {sec, t, st:'wait'|'ok', em, cc, n}
+setInterval(()=>{const n=Date.now();for(const[k,v]of GP)if(n-v.t>G_TTL)GP.delete(k)},60000).unref();
+const gPage=(r,code,title,body)=>{r.writeHead(code,{'content-type':'text/html; charset=utf-8','cache-control':'no-store','referrer-policy':'no-referrer','x-content-type-options':'nosniff'});
+  r.end('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+title+'</title><body style="font-family:sans-serif;background:#111;color:#eee;text-align:center;padding:48px 16px" dir="rtl"><h2>'+title+'</h2>'+body+'</body>')};
+async function gCb(q,r){
+  try{
+    const ip=clientIp(q);if(!linkLim(ip,'GC',30,600000))return gPage(r,429,'محاولات كثيرة','<p>انتظر قليلاً.</p>');
+    const u=new URL(q.url,'http://x'),sid=u.searchParams.get('state')||'',code=u.searchParams.get('code')||'',p=/^[a-f0-9]{32}$/.test(sid)?GP.get(sid):null;
+    if(!G_ON||!p||p.st!=='wait'||Date.now()-p.t>G_TTL)return gPage(r,400,'انتهت المحاولة','<p>ارجع للعبة وابدأ من جديد.</p>');
+    if(u.searchParams.get('error')||!code||code.length>2048){GP.delete(sid);return gPage(r,400,'ما تم تسجيل الدخول','<p>ارجع للعبة وحاول مرة ثانية.</p>')}
+    const tr=await fetch(G_TOKEN_URL,{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},signal:AbortSignal.timeout(8000),
+      body:new URLSearchParams({code,client_id:G_ID,client_secret:G_SEC,redirect_uri:G_BASE+'/acc/g/cb',grant_type:'authorization_code'}).toString()});
+    const tj=await tr.json().catch(()=>null);
+    // الرمز وصل من قوقل مباشرة عبر TLS، فلا حاجة للتحقق من توقيع id_token؛ نتحقق من الجمهور والجهة والبريد والصلاحية
+    let pl=null;try{pl=JSON.parse(Buffer.from(String(tj&&tj.id_token).split('.')[1],'base64url').toString('utf8'))}catch(e){}
+    const em=pl?cleanE(pl.email):'';
+    if(!tr.ok||!pl||pl.aud!==G_ID||!['https://accounts.google.com','accounts.google.com'].includes(pl.iss)||!(pl.email_verified===true||pl.email_verified==='true')||!(pl.exp*1000>Date.now())||!em){
+      GP.delete(sid);return gPage(r,400,'ما تم تسجيل الدخول','<p>قوقل رفض الطلب. ارجع للعبة وحاول مرة ثانية.</p>')}
+    p.st='ok';p.em=em;p.cc=String(crypto.randomInt(100000,1000000));p.t=Date.now();
+    gPage(r,200,'تم ✅','<p>ارجع للعبة وأدخل هذا الرمز:</p><p style="font-size:48px;letter-spacing:10px;direction:ltr;margin:24px 0">'+p.cc+'</p><p style="color:#999">لا تعطي هذا الرمز لأحد.</p>');
+  }catch(e){console.error('gcb',e&&e.message||e);gPage(r,500,'السيرفر مشغول','<p>ارجع للعبة وحاول بعد قليل.</p>')}
+}
+function gRoute(q,r,path){
+  const ip=clientIp(q),H={'content-type':'application/json','cache-control':'no-store'},out=(c,o)=>{r.writeHead(c,H);r.end(JSON.stringify(o))};
+  readBody(q,async txt=>{
+    try{
+      if(txt===null)return out(413,{e:'big'});
+      let m;try{m=JSON.parse(txt)}catch(e){m=null}
+      if(!m||typeof m!=='object')return out(400,{e:'bad'});
+      if(!G_ON||!G_BASE)return out(503,{e:'off'});
+      if(path==='/acc/g/start'){
+        if(!linkLim(ip,'GS',10,600000))return out(429,{e:'slow'});
+        if(GP.size>=3000)return out(429,{e:'slow'});
+        const sid=rnd(16),sec=rnd(24);GP.set(sid,{sec,t:Date.now(),st:'wait',n:0});
+        const url=G_AUTH_URL+'?'+new URLSearchParams({client_id:G_ID,redirect_uri:G_BASE+'/acc/g/cb',response_type:'code',scope:'openid email',state:sid,prompt:'select_account'}).toString();
+        return out(200,{sid,sec,url});
+      }
+      // /acc/g/poll : يؤكد الرمز ثم يدخل الحساب (إن وُجد) أو ينشئه بتقدم هذا الجهاز
+      if(!linkLim(ip,'GP',30,600000))return out(429,{e:'slow'});
+      const sid=typeof m.sid==='string'&&/^[a-f0-9]{32}$/.test(m.sid)?m.sid:'',p=sid?GP.get(sid):null;
+      if(!p||!safeEq(p.sec,String(m.sec||''))||Date.now()-p.t>G_TTL)return out(410,{e:'gone'});
+      if(p.st!=='ok')return out(409,{e:'wait'});
+      if(++p.n>5){GP.delete(sid);return out(410,{e:'gone'})}
+      if(!safeEq(p.cc,String(m.cc||'').trim()))return out(401,{e:'cc'});
+      const em=p.em,eh=ehOf(em);let a=await accGet(eh);
+      if(a){
+        GP.delete(sid);a.tok=rnd(24);await accPut(a);kickUk(a.uk,'login');
+        return out(200,{mode:'login',uid:a.uid,tok:a.tok,snap:a.snap||{},em:maskE(a.em),np:a.h?0:1});
+      }
+      const uid=cleanUid(m.uid),sn=okSnap(m.snap)||{};
+      if(!uid)return out(400,{e:'bad'});
+      const uk=cleanU(uid);
+      if(await ukOwner(uk))return out(409,{e:'uid_bound'});
+      const rec={eh,em,salt:rnd(16),h:'',uid,uk,snap:sn,tok:rnd(24),at:Date.now(),g:1};   // h فاضي: ما في كلمة سر (الدخول بقوقل فقط)
+      if(!(await ukBind(uk,eh)))return out(409,{e:'uid_bound'});
+      if(!(await accPut(rec,true))){await ukUnbind(uk);return out(409,{e:'exists'})}
+      GP.delete(sid);
+      return out(200,{mode:'register',tok:rec.tok,em:maskE(em),np:1});
+    }catch(e){console.error('gacc',path,e&&e.message||e);out(500,{e:'busy'})}
+  });
+}
+// ===== صفحات تعريفية بسيطة لشاشة موافقة قوقل: /about  /privacy  /terms   (البريد اختياري: متغير CONTACT_EMAIL)
+function infoPage(r,pth){
+  const mail=(process.env.CONTACT_EMAIL||'').replace(/[^\w.@+-]/g,''),ct=mail?'<p>للتواصل / Contact: '+mail+'</p>':'';
+  const T={
+    '/about':['Shipment','<p>لعبة Shipment: لعبة تصويب أونلاين للجوال. / Shipment is an online mobile shooter game.</p><p>يمكنك تسجيل الدخول بحساب قوقل أو بالبريد وكلمة السر لحفظ تقدمك ومتابعته من أي جهاز. / You can sign in with Google or with email and password to keep your progress.</p><p><a href="/privacy">سياسة الخصوصية / Privacy</a> · <a href="/terms">الشروط / Terms</a></p>'+ct],
+    '/privacy':['سياسة الخصوصية / Privacy Policy','<p>عند الدخول بحساب قوقل نطلب بريدك الإلكتروني فقط (النطاقان openid وemail). لا نصل إلى بريدك ولا ملفاتك ولا جهات اتصالك. / When you sign in with Google we only receive your email address (openid, email scopes). We never access your mail, files or contacts.</p><p>نخزّن البريد وتقدمك في اللعبة (الاسم والصورة والعتاد والإعدادات والإحصائيات) لنعيدها لك على أي جهاز. لا نبيع بياناتك ولا نشاركها مع أحد. / We store your email and game progress (name, avatar, loadout, settings, stats) to restore it on any device. We do not sell or share your data.</p><p>لحذف حسابك وبياناتك راسلنا. / To delete your account and data, contact us.</p>'+ct],
+    '/terms':['الشروط / Terms of Service','<p>باستخدامك اللعبة توافق على اللعب بنزاهة وعدم الغش أو إساءة استخدام الخدمة. قد نوقف الحسابات المخالفة. اللعبة تُقدَّم كما هي دون ضمان. / By using the game you agree to play fairly and not to cheat or abuse the service. We may suspend violating accounts. The game is provided as is, without warranty.</p>'+ct]};
+  const [t,b]=T[pth];r.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'public, max-age=3600','x-content-type-options':'nosniff'});
+  r.end('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+t+'</title><body style="font-family:sans-serif;background:#111;color:#eee;max-width:640px;margin:0 auto;padding:32px 16px;line-height:1.7"><h2>'+t+'</h2>'+b+'</body>')}
 function rec(p){if(!p.uk)return null;let r=DB[p.uk];
   if(!r){if(REMOTE)return null;   // مع Redis ما ننشئ سجل جديد هنا (ينشأ بعد التحميل) حتى لا نكتب فوق القديم
     const ks=Object.keys(DB);
@@ -574,6 +748,13 @@ wss.on('connection',(ws,req)=>{
   ws.P=p;p.ip=ip;p.act=Date.now();
   const hsT=setTimeout(()=>{if(!(ws.P&&ws.P.R)){try{ws.terminate()}catch(e){}}},HS_MS);ws.once('close',()=>clearTimeout(hsT));   // اتصال ما انضم لغرفة خلال HS_MS يُقطع
   ws.on('message',raw=>{if(++p.mc>200)return;let m;try{m=JSON.parse(raw)}catch(e){return}if(!m||typeof m!=='object')return;
+    if(m.t==='join'&&!ws.G){   // بوابة الحساب: uid مربوط بحساب لازم معه توكن. رسائل ما بعد الانضمام تنتظر نتيجة البوابة وتنعاد بنفس الترتيب
+      if(ws.GP)return;ws.GP=1;ws.GQ=[];
+      gate(cleanU(m.uid),m.tok).then(rs=>{ws.GP=0;const q=ws.GQ;ws.GQ=null;if(ws.readyState!==1)return;
+        if(rs==='ok'){ws.G=1;ws.emit('message',raw);for(const x of q)ws.emit('message',x)}
+        else send(p,{t:'err',m:'هذا الحساب مرتبط ببريد: سجّل دخولك من الإعدادات',c:'login',rj:m.rj?1:0})
+      }).catch(e=>{ws.GP=0;ws.GQ=null;console.error('gate',e&&e.message||e);send(p,{t:'err',m:'الخدمة مشغولة، حاول بعد قليل',rj:m.rj?1:0})});return}
+    if(ws.GP&&m.t!=='pg'){if(ws.GQ&&ws.GQ.length<8)ws.GQ.push(raw);return}
     if(m.t==='join'&&m.rj&&!p.R){const o=resume(p,m);if(o){p=o;ws.P=o;return}   // صار هذا الاتصال يمثّل اللاعب القديم
       if(m.code&&!rooms.get(String(m.code))){if(codeBlocked(p.ip))return;codeFail(p.ip);return send(p,{t:'err',m:'الغرفة غير موجودة',rj:1})}}
     try{handle(p,m)}catch(e){console.error('handler error',m&&m.t,e&&e.stack||e)}});

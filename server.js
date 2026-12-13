@@ -21,7 +21,10 @@ const MAXROOMS=+process.env.MAXROOMS||300,MAXCONN_IP=+process.env.MAXCONN_IP||10
 const ORIGINS=(process.env.ALLOWED_ORIGINS||'').split(',').map(x=>x.trim()).filter(Boolean);   // فاضي = بدون قيد. الاتصال بدون Origin (تطبيق أندرويد) مسموح دائماً
 // عنوان اللاعب: ما نصدّق أول قيمة بـ x-forwarded-for لأن العميل يقدر يزوّرها. على Render نقرأ cf-connecting-ip (يحطه Cloudflare)،
 // وعلى غيرها آخر قيمة (اللي تضيفها الاستضافة). لو السيرفر مكشوف مباشرة بدون وسيط: DIRECT=1 يتجاهل الهيدرات
+const isPriv=a=>{a=String(a||'').replace(/^::ffff:/,'');return a==='::1'||/^(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(a)||/^(fc|fd|fe80)/i.test(a)};
+// الهيدرات (cf-connecting-ip / x-forwarded-for) تُصدَّق فقط لو الاتصال جاء من وسيط داخلي (أو TRUST_PROXY=1)؛ غير كذا العميل يزوّرها فيتخطى حدود المعدل
 const clientIp=req=>{const h=(req&&req.headers)||{},sock=(req&&req.socket&&req.socket.remoteAddress)||'?';if(process.env.DIRECT==='1')return sock;
+  if(process.env.TRUST_PROXY!=='1'&&!isPriv(sock))return sock;
   if(process.env.RENDER&&h['cf-connecting-ip'])return String(h['cf-connecting-ip']).trim();
   return String(h['x-forwarded-for']||'').split(',').pop().trim()||sock};
 // تخمين رموز الغرف: ٨ رموز غلط بالدقيقة من نفس العنوان يوقفه، ولو كثر الغلط على السيرفر كله (٢٠٠) يوقف أي عنوان غلط قبلها
@@ -132,7 +135,7 @@ const srv=http.createServer((q,r)=>{
   {const pth=(q.url||'').split('?')[0];if(q.method==='GET'&&(pth==='/about'||pth==='/privacy'||pth==='/terms')){infoPage(r,pth);return}}   // صفحات تطلبها قوقل لشاشة الموافقة (رئيسية، خصوصية، شروط)
   fs.readFile(IDX,(e,d)=>{if(e){r.writeHead(404);return r.end('index.html missing')}
     r.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-cache','x-content-type-options':'nosniff','referrer-policy':'no-referrer'});r.end(d)})});
-const wss=new WebSocketServer({server:srv,maxPayload:8192});
+const wss=new WebSocketServer({server:srv,maxPayload:32768});
 const rooms=new Map();let nid=1;
 const cleanN=s=>String(s||'').replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff\[\]<>&"'`\\]/g,'').replace(/\s+/g,' ').trim().slice(0,12);
 const SKINS=['Swat','Worker','Farmer'];
@@ -150,6 +153,7 @@ const cleanWl=a=>{if(!Array.isArray(a))return null;const r=[],got={};for(const w
 const wOK=(p,w)=>p.wlk&&p.wlk.length?p.wlk.includes(w):!STRICT_LOADOUT;
 // 2) الرأس: أقل ارتفاع لنقطة الإصابة فوق قدم الهدف (الواقف طوله ~1.8م). أقل منه تنحسب صدر. عدّله حسب حجم اللاعب بالعميل
 const HEAD_Y=1.45;
+const HIT_TOL=+process.env.HIT_TOL||2.5,HIT_FAR_K=+process.env.HIT_FAR_K||.85;   // سماح موقع الهدف (م) | مقياس أبعد نقطة إصابة أفقياً (كانا 3 و1.0). لو ظهر رفض لإصابات سليمة ارفعهما بالبيئة
 // 2ب) وضعية الهدف (st من رسالة s، مطابق لـ player.gd: 0 واقف | 1 جالس | 2 منبطح). صناديق الإصابة عند العميل ملصوقة بالعظام (bot.gd) فتتبع الوضعية:
 //    واقف: الرأس 1.64 الصدر 1.29 البطن 0.99 | جالس: الحوض ينزل 0.38 (bot_skin.gd CROUCH_DROP) فالرأس ~1.26 الصدر ~0.91 البطن ~0.61
 //    منبطح: الجسم يدور 1.5 راديان حول القدمين (PRONE_ANGLE) ويرتفع 0.17: كل الجسم بين الأرض و~0.6م، والرأس ~1.64م قدّام القدمين
@@ -181,19 +185,33 @@ const wallBetween=(md,a,b)=>{if(!md||!md.b.length)return false;for(const B of md
 function groundY(md,x,z,y){let g=0;for(const B of md.b){const c=Math.cos(B[6]),sn=Math.sin(B[6]),dx=x-B[0],dz=z-B[2],lx=dx*c-dz*sn,lz=dx*sn+dz*c;
   if(Math.abs(lx)<=B[3]&&Math.abs(lz)<=B[5]){const t=B[1]+B[4];if(t<=y+.6&&t>g)g=t}}return g}
 const cleanA=a=>Number.isInteger(a)&&a>=0&&a<12?a:0;
-const cleanG=g=>{if(typeof g!=='string'||g.length>6000||!/^data:image\/jpeg;base64,[A-Za-z0-9+\/]+={0,2}$/.test(g))return'';
-  try{const b=Buffer.from(g.slice(23),'base64');if(b.length<100||b[0]!==0xFF||b[1]!==0xD8||b[2]!==0xFF||b[b.length-2]!==0xFF||b[b.length-1]!==0xD9)return''}catch(e){return''}return g};   // لازم JPEG حقيقي (بداية FFD8FF ونهاية FFD9)
-const MAXP=8,PER=MAXP/2;   // 4 فوق + 4 تحت: الصف الأول فريق 0 والثاني فريق 1
+// أبعاد الـJPEG من ترويسته (علامة SOF): ملف صغير جداً يقدر يدّعي 65535×65535 فيحجز المفكّك عند كل اللاعبين غيغابايتات (قنبلة صورة). الصور الشرعية 48×48
+function jpegDimsOK(b,max){max=max||256;const n=b.length;let i=2;
+  while(i+3<n){if(b[i]!==0xFF)return false;const mk=b[i+1];
+    if(mk===0xFF){i++;continue}
+    if(mk>=0xC0&&mk<=0xCF&&mk!==0xC4&&mk!==0xC8&&mk!==0xCC){if(i+8>=n)return false;const h=b.readUInt16BE(i+5),w=b.readUInt16BE(i+7);return w>=1&&h>=1&&w<=max&&h<=max}
+    if(mk===0xD8||(mk>=0xD0&&mk<=0xD7)||mk===0x01||mk===0x00){i+=2;continue}
+    const l=b.readUInt16BE(i+2);if(l<2)return false;i+=2+l}
+  return false}
+const GMAX=20000;   // أقصى طول لرابط الصورة (data URL): مطابق لـ avatars.gd (MAX_LEN 19000). الصورة تُرسل مرة واحدة لكل مشاهد (رسالة pic) وقوائم الغرفة تحمل gv فقط
+const cleanG=g=>{if(typeof g!=='string'||g.length>GMAX||!/^data:image\/jpeg;base64,[A-Za-z0-9+\/]+={0,2}$/.test(g))return'';
+  try{const b=Buffer.from(g.slice(23),'base64');if(b.length<100||b[0]!==0xFF||b[1]!==0xD8||b[2]!==0xFF||b[b.length-2]!==0xFF||b[b.length-1]!==0xD9)return'';if(!jpegDimsOK(b))return''}catch(e){return''}return g};   // لازم JPEG حقيقي (بداية FFD8FF ونهاية FFD9)
+const MAXP=8,PER=MAXP/2,SPMAX=15;   // 4 فوق + 4 تحت: الصف الأول فريق 0 والثاني فريق 1
 function pickSlot(R){const used=new Set(R.pl.map(x=>x.s)),row=r=>{for(let i=r*PER;i<(r+1)*PER;i++)if(!used.has(i))return i;return -1};
   if(R.teams){const c0=R.pl.filter(x=>x.s<PER).length,f=c0<=R.pl.length-c0?0:1,s=row(f);return s>=0?s:row(1-f)}
   const s=row(0);return s>=0?s:row(1)}
 // p.rd = مستعد في الغرفة | p.im = داخل الجولة الشغالة | p.pm = شارك في الجولة (للنتائج)
 const send=(p,m)=>{if(p.ws.readyState===1)p.ws.send(JSON.stringify(m))};
 const sendRaw=(p,t)=>{if(p.ws.readyState===1)p.ws.send(t)};
-const bcast=(R,m,ex)=>{const t=JSON.stringify(m);R.pl.forEach(p=>p!==ex&&sendRaw(p,t))};          // كل اللي في الغرفة
-const bm=(R,m,ex)=>{const t=JSON.stringify(m);R.pl.forEach(p=>p.im&&p!==ex&&sendRaw(p,t))};        // بس اللي داخل القيم
+const bcast=(R,m,ex)=>{const t=JSON.stringify(m);R.pl.forEach(p=>p!==ex&&sendRaw(p,t));(R.sp||[]).forEach(p=>sendRaw(p,t))};          // كل اللي في الغرفة
+const bm=(R,m,ex)=>{const t=JSON.stringify(m);R.pl.forEach(p=>p.im&&p!==ex&&sendRaw(p,t));(R.sp||[]).forEach(p=>sendRaw(p,t))};        // بس اللي داخل القيم
 const act=R=>R.pl.filter(x=>x.im);
-const info=R=>R.pl.map(p=>({id:p.id,n:p.n,t:p.t,s:p.s,r:p.rd?1:0,a:p.a|0,g:p.g||'',sk:p.sk||'',pk:p.pkl||p.pk||{b:'',g:'',r:''},lv:p.lv|0}));
+const gvOf=g=>g?crypto.createHash('sha1').update(g).digest('hex').slice(0,10):'';
+const setG=(p,g)=>{p.g=g;p.gv=gvOf(g)};
+// الصورة تُرسل لكل مشاهد مرة واحدة (رسالة pic) ولين تتغير: x.seen[id]=gv. القوائم (lobby/start/resume/end) تحمل gv فقط. الترتيب على نفس الاتصال مضمون: pic تسبق القائمة
+function sendPics(R,x){const sn=x.seen||(x.seen={});for(const q of R.pl)if(q!==x&&q.g&&sn[q.id]!==q.gv){sn[q.id]=q.gv;send(x,{t:'pic',id:q.id,gv:q.gv,g:q.g})}}
+const picsAll=R=>{R.pl.forEach(x=>sendPics(R,x));(R.sp||[]).forEach(x=>sendPics(R,x))};
+const info=R=>R.pl.map(p=>({id:p.id,n:p.n,t:p.t,s:p.s,r:p.rd?1:0,a:p.a|0,gv:p.gv||'',sk:p.sk||'',pk:p.pkl||p.pk||{b:'',g:'',r:''},lv:p.lv|0}));
 // ===== تخزين إحصائيات اللاعبين: Upstash Redis المجاني (لو UPSTASH_REDIS_REST_URL و UPSTASH_REDIS_REST_TOKEN موجودين) وإلا ملف JSON: قتلات / موتات / جولات / فوز، مربوطة بمعرّف سري ينشئه الجهاز ويرسله uid
 // المفتاح المحفوظ هو sha256(uid) فلو تسرّب الملف ما ينكشف المعرّف نفسه. على Render المجاني الملفات تضيع مع كل نشر،
 // فاربط قرص دائم وحط مساره في DATA_DIR (مثلاً /var/data)
@@ -217,7 +235,7 @@ function flush(){if(!dirty)return;dirty=0;
   try{fs.mkdirSync(DATA_DIR,{recursive:true});const tmp=DB_FILE+'.tmp';fs.writeFileSync(tmp,JSON.stringify(DB));fs.renameSync(tmp,DB_FILE)}   // كتابة ملف مؤقت ثم استبدال: ما يتخرب الملف لو انقطع التيار
   catch(e){console.error('save failed',e.message);dirty=1}}
 function touchDB(){dirty=1;if(!saveT)saveT=setTimeout(()=>{saveT=null;flush()},3000)}
-process.on('uncaughtException',e=>console.error('uncaught',e&&e.stack||e));process.on('unhandledRejection',e=>console.error('unhandled',e&&e.stack||e));
+let uxs=[];process.on('uncaughtException',e=>{console.error('uncaught',e&&e.stack||e);const n=Date.now();uxs=uxs.filter(t=>n-t<60000);uxs.push(n);if(uxs.length>=10){try{flush();aflush()}catch(_){}process.exit(1)}});   // 10 أخطاء بالدقيقة: نحفظ ونخرج ليعيد المنصّة التشغيلprocess.on('unhandledRejection',e=>console.error('unhandled',e&&e.stack||e));
 for(const sg of['SIGTERM','SIGINT'])process.on(sg,()=>{flush();process.exit(0)});
 const cleanU=u=>typeof u==='string'&&/^[a-f0-9]{32}$/.test(u)?crypto.createHash('sha256').update(u).digest('hex').slice(0,32):'';
 // ===== حسابات: بريد + كلمة سر، وجهاز واحد فقط في نفس الوقت =====
@@ -240,7 +258,15 @@ let adirty=0,asaveT=null;
 function aflush(){if(!adirty)return;adirty=0;try{fs.mkdirSync(DATA_DIR,{recursive:true});const tmp=ACCF+'.tmp';fs.writeFileSync(tmp,JSON.stringify(FA));fs.renameSync(tmp,ACCF)}catch(e){console.error('accounts save failed',e.message);adirty=1}}
 const touchA=()=>{adirty=1;if(!asaveT)asaveT=setTimeout(()=>{asaveT=null;aflush()},1500)};
 for(const sg of['SIGTERM','SIGINT'])process.on(sg,aflush);
+const rnd=n=>crypto.randomBytes(n).toString('hex');
 const ACH=new Map(),UKM=new Map();
+const tokH=t=>crypto.createHash('sha256').update(String(t)).digest('hex');
+const newTok=a=>{const t=rnd(24);a.th=tokH(t);delete a.tok;return t};
+const tokOK=(a,t)=>{t=String(t||'');return a.th?safeEq(a.th,tokH(t)):safeEq(a.tok,t)};   // a.tok القديم (نص عادي) يبقى مقبولاً لين أول دخول ثم يتحول لـ hash
+// ACC_KEY (اختياري): يشفّر uid المخزّن بالحساب (AES-256-GCM) فتسريب الملف/Redis ما يكشف معرّفات الأجهزة
+const AKEY=process.env.ACC_KEY?crypto.createHash('sha256').update(process.env.ACC_KEY).digest():null;
+const encU=u=>{if(!AKEY)return u;const iv=crypto.randomBytes(12),c=crypto.createCipheriv('aes-256-gcm',AKEY,iv),ct=Buffer.concat([c.update(u,'utf8'),c.final()]);return 'enc:'+iv.toString('hex')+ct.toString('hex')+c.getAuthTag().toString('hex')};
+const decU=s=>{if(typeof s!=='string'||!s.startsWith('enc:'))return s||'';if(!AKEY)return '';try{const b=Buffer.from(s.slice(4),'hex'),d=crypto.createDecipheriv('aes-256-gcm',AKEY,b.subarray(0,12));d.setAuthTag(b.subarray(b.length-16));return Buffer.concat([d.update(b.subarray(12,b.length-16)),d.final()]).toString('utf8')}catch(e){return ''}};
 const ehOf=e=>crypto.createHash('sha256').update(e).digest('hex');
 const safeEq=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.length>0&&a.length===b.length&&crypto.timingSafeEqual(Buffer.from(a),Buffer.from(b));
 async function accGet(eh){let r=ACH.get(eh);if(r)return r;
@@ -259,17 +285,24 @@ async function ukBind(uk,eh){
   UKM.set(uk,{eh,t:Date.now()});return true}
 async function ukUnbind(uk){if(REMOTE)await rcmd(['DEL','au:'+uk]);else{delete FA.u[uk];touchA()}UKM.delete(uk)}
 // بوابة الدخول للغرف: uid مربوط بحساب يحتاج التوكن الحالي
-async function gate(uk,tok){if(!uk)return'ok';const eh=await ukOwner(uk);if(!eh)return'ok';const a=await accGet(eh);return a&&safeEq(a.tok,String(tok||''))?'ok':'login'}
-function kickUk(uk,why){for(const R of[...rooms.values()])for(const p of[...R.pl])if(p.uk===uk){send(p,{t:'kicked',r:why||'login'});if(p.gone){clearTimeout(p.gone);p.gone=null}try{p.ws.close()}catch(e){}leave(p)}}
+async function gate(uk,tok){if(!uk)return'ok';const eh=await ukOwner(uk);if(!eh)return'ok';const a=await accGet(eh);return a&&tokOK(a,tok)?'ok':'login'}
+function kickUk(uk,why){for(const R of[...rooms.values()])for(const p of[...R.pl,...(R.sp||[])])if(p.uk===uk){send(p,{t:'kicked',r:why||'login'});if(p.gone){clearTimeout(p.gone);p.gone=null}try{p.ws.close()}catch(e){}leave(p)}}
 // scrypt: 3 عمليات بنفس الوقت كحد أقصى (يستهلك ذاكرة ومعالج)
 let scN=0;const scW=[];
 function scr(pw,salt){return new Promise((res,rej)=>{const run=()=>{scN++;crypto.scrypt(pw,Buffer.from(salt,'hex'),32,{N:16384,r:8,p:1,maxmem:64<<20},(e,k)=>{scN--;const w=scW.shift();if(w)w();e?rej(e):res(k.toString('hex'))})};
   if(scN<3)run();else if(scW.length>30)rej(new Error('busy'));else scW.push(run)})}
-const DUMMY_SALT='00'.repeat(16),rnd=n=>crypto.randomBytes(n).toString('hex');
+const DUMMY_SALT='00'.repeat(16);
 const cleanE=e=>{if(typeof e!=='string')return'';e=e.trim().toLowerCase();return e.length<=120&&/^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,24}$/.test(e)?e:''};
 const cleanP=p=>typeof p==='string'&&p.length>=8&&p.length<=64?p:'';
 const maskE=e=>{const i=e.indexOf('@');return e.slice(0,Math.min(2,i))+'***'+e.slice(i)};
-const okSnap=s=>s&&typeof s==='object'&&!Array.isArray(s)&&JSON.stringify(s).length<=50000?s:null;
+const RTC_K={vh:'number',vx:'number',v:'string',q:'number',r:'number'};   // الصوت: مفاتيح معروفة فقط (مطابق لـ voice.gd)، السيرفر ما يمرر JSON عشوائي
+const BADK=new Set(['__proto__','constructor','prototype']);
+const snapClean=(v,d)=>{if(v===null||typeof v==='boolean')return v;if(typeof v==='number')return Number.isFinite(v)?v:0;if(typeof v==='string')return v.length<=20000?v:'';
+  if(d>=5)return null;
+  if(Array.isArray(v))return v.slice(0,64).map(x=>snapClean(x,d+1));
+  if(typeof v==='object'){const o={};let n=0;for(const k of Object.keys(v)){if(n>=64)break;if(BADK.has(k)||!/^\w{1,32}$/.test(k))continue;o[k]=snapClean(v[k],d+1);n++}return o}
+  return null};
+const okSnap=s=>s&&typeof s==='object'&&!Array.isArray(s)&&JSON.stringify(s).length<=50000?snapClean(s,0):null;   // حدود العمق/المفاتيح/الأنواع (لقطة الحساب تنحمّل عند عميل غيرك)
 const cleanUid=u=>typeof u==='string'&&/^[a-f0-9]{32}$/.test(u)?u:'';
 function accRoute(q,r,path){
   const ip=clientIp(q),H={'content-type':'application/json','cache-control':'no-store'},out=(c,o)=>{r.writeHead(c,H);r.end(JSON.stringify(o))};
@@ -285,7 +318,7 @@ function accRoute(q,r,path){
         const eh=ehOf(em),uk=cleanU(uid);
         if(await accGet(eh))return out(409,{e:'exists'});
         if(await ukOwner(uk))return out(409,{e:'uid_bound'});
-        const salt=rnd(16),h=await scr(pw,salt),tok=rnd(24),rec={eh,em,salt,h,uid,uk,snap:sn,tok,at:Date.now()};
+        const salt=rnd(16),h=await scr(pw,salt),tok=rnd(24),rec={eh,em,salt,h,uid:encU(uid),uk,snap:sn,th:tokH(tok),at:Date.now()};
         if(!(await ukBind(uk,eh)))return out(409,{e:'uid_bound'});
         if(!(await accPut(rec,true))){await ukUnbind(uk);return out(409,{e:'exists'})}
         return out(200,{tok,em:maskE(em)});
@@ -302,16 +335,16 @@ function accRoute(q,r,path){
         if(!safeEq(await scr(pw,a.salt),a.h))return out(401,{e:'cred'});
         linkBack(ip+eh,'E');if(!known)linkBack(eh,'G');if(okIP.size>20000)okIP.clear();okIP.set(ip+eh,Date.now());   // نجح: يرجّع المحاولة من العدّاد ويحفظ الشبكة كمعروفة
         if(path==='/acc/pw'){a.salt=rnd(16);a.h=await scr(npw,a.salt)}
-        a.tok=rnd(24);await accPut(a);kickUk(a.uk,'login');                    // يلغي توكن الجهاز القديم ويطرده من غرفته
-        return out(200,path==='/acc/pw'?{tok:a.tok}:{uid:a.uid,tok:a.tok,snap:a.snap||{},em:maskE(a.em)});
+        const nt=newTok(a);await accPut(a);kickUk(a.uk,'login');                    // يلغي توكن الجهاز القديم ويطرده من غرفته
+        return out(200,path==='/acc/pw'?{tok:nt}:{uid:decU(a.uid),tok:nt,snap:a.snap||{},em:maskE(a.em)});
       }
       // الباقي يحتاج جلسة صالحة
       const uid=cleanUid(m.uid),uk=cleanU(uid);
       if(!uid||!linkLim(ip,'A',60,600000))return out(uid?429:400,{e:uid?'slow':'bad'});
       const eh=await ukOwner(uk),a=eh&&await accGet(eh);
-      if(!a||!safeEq(a.tok,String(m.tok||'')))return out(401,{e:'login'});
+      if(!a||!tokOK(a,m.tok))return out(401,{e:'login'});
       if(path==='/acc/check')return out(200,{ok:1,em:maskE(a.em)});
-      if(path==='/acc/logout'){a.tok='';await accPut(a);return out(200,{ok:1})}
+      if(path==='/acc/logout'){a.th='';delete a.tok;await accPut(a);return out(200,{ok:1})}
       if(path==='/acc/save'){
         const sn=okSnap(m.snap);if(!sn)return out(400,{e:'bad'});
         if(!linkLim(uk,'S',6,60000))return out(429,{e:'slow'});
@@ -373,18 +406,18 @@ function gRoute(q,r,path){
       if(!safeEq(p.cc,String(m.cc||'').trim()))return out(401,{e:'cc'});
       const em=p.em,eh=ehOf(em);let a=await accGet(eh);
       if(a){
-        GP.delete(sid);a.tok=rnd(24);await accPut(a);kickUk(a.uk,'login');
-        return out(200,{mode:'login',uid:a.uid,tok:a.tok,snap:a.snap||{},em:maskE(a.em),np:a.h?0:1});
+        GP.delete(sid);const nt=newTok(a);await accPut(a);kickUk(a.uk,'login');
+        return out(200,{mode:'login',uid:decU(a.uid),tok:nt,snap:a.snap||{},em:maskE(a.em),np:a.h?0:1});
       }
       const uid=cleanUid(m.uid),sn=okSnap(m.snap)||{};
       if(!uid)return out(400,{e:'bad'});
       const uk=cleanU(uid);
       if(await ukOwner(uk))return out(409,{e:'uid_bound'});
-      const rec={eh,em,salt:rnd(16),h:'',uid,uk,snap:sn,tok:rnd(24),at:Date.now(),g:1};   // h فاضي: ما في كلمة سر (الدخول بقوقل فقط)
+      const nt=rnd(24),rec={eh,em,salt:rnd(16),h:'',uid:encU(uid),uk,snap:sn,th:tokH(nt),at:Date.now(),g:1};   // h فاضي: ما في كلمة سر (الدخول بقوقل فقط)
       if(!(await ukBind(uk,eh)))return out(409,{e:'uid_bound'});
       if(!(await accPut(rec,true))){await ukUnbind(uk);return out(409,{e:'exists'})}
       GP.delete(sid);
-      return out(200,{mode:'register',tok:rec.tok,em:maskE(em),np:1});
+      return out(200,{mode:'register',tok:nt,em:maskE(em),np:1});
     }catch(e){console.error('gacc',path,e&&e.message||e);out(500,{e:'busy'})}
   });
 }
@@ -429,25 +462,28 @@ function recordRound(R,list){if(list.length<2)return;if(new Set(list.map(p=>p.ip
   else if(R.teams){const s=[0,0];list.forEach(p=>{s[p.t]+=p.k|0});if(s[0]!==s[1]){const wt=s[0]>s[1]?0:1;list.forEach(p=>{if(p.t===wt)win.add(p)})}}
   else{const mx=Math.max(...list.map(p=>p.k|0)),top=list.filter(p=>(p.k|0)===mx);if(mx>0&&top.length===1)win.add(top[0])}
   list.forEach(p=>{addRound(p,win.has(p),cap);sendStats(p)})}
-const lobbyNow=R=>{R.lq=0;R.lt=Date.now();if(!R.pl.length)return;bcast(R,{t:'lobby',pl:info(R),teams:R.teams,gg:R.gg|0,op:R.op|0,kl:R.gg?0:(R.kl|0),host:R.pl[0].id,code:R.code,map:R.map,tm:R.tm,on:R.on})};
+const lobbyNow=R=>{R.lq=0;R.lt=Date.now();if(!R.pl.length)return;picsAll(R);bcast(R,{t:'lobby',pl:info(R),teams:R.teams,gg:R.gg|0,op:R.op|0,kl:R.gg?0:(R.kl|0),host:R.pl[0].id,sp:(R.sp||[]).map(x=>({id:x.id,n:x.n,i:x.si})),code:R.code,map:R.map,tm:R.tm,on:R.on})};
 // تجميع رسائل الغرفة: أقصى رسالة كل LOBBY_MS (كل رسالة تحمل صور كل اللاعبين: كانت تضخّم عرض النطاق)
+const spHp=(R,p,hp)=>{if(!R||!R.sp||!R.sp.length)return;const m=JSON.stringify({t:'ph',id:p.id,hp:Math.max(0,Math.min(100,Math.round(hp))),rg:p.pkl&&p.pkl.r==='recover'?1.4:1});R.sp.forEach(x=>sendRaw(x,m))};   // صحة لاعب للمشاهدين (التعافي يحسبه المشاهد بنفس معادلة hpNow)
+const specSync=(T,o)=>{if(!T.on)return;lobbyNow(T);const now=Date.now();   // مشاهد دخل/رجع وسط الجولة: يشوف الجولة مباشرة (ما ينتظر ولا ينحسب)
+  send(o,{t:'resume',map:T.map,tm:T.tm,teams:T.teams,gg:T.gg|0,op:T.op|0,lad:T.gg?GG:undefined,pl:info(T).map((q,i)=>({...q,k:T.pl[i].k|0,d:T.pl[i].d|0,w:T.pl[i].cw||'',hp:T.pl[i].al?Math.round(hpNow(T.pl[i],now)):0})),kl:T.gg?0:(T.kl|0),left:T.tg?Math.max(0,Math.round((T.tg+T.tm*1000-now)/1000)):T.tm,...(T.ph===1?{pre:1}:{})})};
 const lobby=R=>{const w=LOBBY_MS-(Date.now()-(R.lt||0));if(w<=0){clearTimeout(R.lqt);lobbyNow(R)}else if(!R.lq){R.lq=1;R.lqt=setTimeout(()=>lobbyNow(R),w)}};
 // vulture النابش الجشع: قتلة = +50 صحة فوراً (مرة كل ثانيتين). نزيد الصحة الأساسية p.hp بدون ما نلمس p.ld فما يتأخر التعافي. الذخيرة عند العميل
 // الذخيرة الإجمالية: لكل سلاح، عدد الطلقات الممكنة بالحياة الواحدة = مخزن + احتياطي البداية (نفس حساب العميل: 4 مخازن ×1.15، والشداقن/آر بي جي أرقام ثابتة) + مكافأة النابش الجشع. تتصفّر مع كل ظهور/جولة. بدون عدّ التعبئات لأن الشداقن تتعبأ خرطوشة خرطوشة. وضع لعبة الأسلحة: بلا حد
 const RSV=w=>({benelli:40,remington:36,rpg:3}[w]??Math.round(WM[w].mag*4*1.15));
 const shotCap=(p,w)=>{const m=WM[w].mag,r=RSV(w),v=p.vb|0;return m+r+v*(m+Math.ceil(r*.2)+1)};
-function vulture(p,now){if(p.pkl&&p.pkl.g==='vulture')p.vb=(p.vb|0)+1;if(!(p.pkl&&(p.pkl.g==='vulture'||p.pkl.g==='quickfix'))||!p.al||now-(p.vt||0)<2000)return;p.vt=now;p.hp=Math.min(100,p.hp+50);send(p,{t:'hl',hp:Math.round(hpNow(p,now))})}
+function vulture(p,now){if(p.pkl&&p.pkl.g==='vulture')p.vb=(p.vb|0)+1;if(!(p.pkl&&(p.pkl.g==='vulture'||p.pkl.g==='quickfix'))||!p.al||now-(p.vt||0)<2000)return;p.vt=now;p.hp=Math.min(100,p.hp+50);send(p,{t:'hl',hp:Math.round(hpNow(p,now))});spHp(p.R,p,hpNow(p,now))}
 const hpNow=(p,t)=>Math.min(100,p.hp+25*(p.pkl&&p.pkl.r==='recover'?1.4:1)*Math.max(0,(t-p.ld-5000)/1000));   // recover تعافٍ سريع: +40%
 // ضرر قنبلة: نفس منطق الإصابة (صحة + قتل + إعادة ظهور). الانتحار ما يحسب قتلة
 function nade(R,p,tg,dmg,now,ty){   // يرجع 1 لو الضربة قتلت خصم (للسلّم بطور لعبة الأسلحة)
   if(p.pr||tg.pr||!Number.isFinite(dmg)||dmg<=0)return 0;const was=tg.al;nade0(R,p,tg,dmg,now,ty);return was&&!tg.al&&tg!==p?1:0}
 function nade0(R,p,tg,dmg,now,ty){const t0=R.t0;   // ty: 'x' متفجرات (frag/mine) | 'f' نار (مولوتوف/حارقة) | بدون = ضرر عادي (اصطدام مباشر). السترة الواقية (vest) تنقص 40% من x و f
   if((ty==='x'||ty==='f')&&tg.pkl&&tg.pkl.r==='vest')dmg*=.6;
-  tg.hp=hpNow(tg,now)-dmg;tg.ld=now;
+  tg.hp=hpNow(tg,now)-dmg;tg.ld=now;spHp(R,tg,tg.hp);
   if(tg.hp<=0){tg.hp=0;tg.al=0;tg.d++;if(tg!==p){p.k++;p.pts=(p.pts|0)+killPts(p);vulture(p,now)}grClear(R,tg);
     send(tg,{t:'hp',hp:0});if(tg!==p)send(p,{t:'hm',head:0,kill:1});
     bm(R,{t:'die',id:tg.id,by:tg===p?'':p.id});if(tg!==p)klCheck(R);
-    setTimeout(()=>{if(tg.R===R&&R.on&&R.t0===t0&&tg.im){tg.al=1;tg.hp=100;tg.ld=0;tg.free=1;tg.am={};tg.fs={};tg.vb=0;tg.cr=0;tg.rlw=0;tg.st=0;tg.hist=[];gearRespawn(R,tg);grReset(tg)}},3000)}
+    setTimeout(()=>{if(tg.R===R&&R.on&&R.t0===t0&&tg.im){tg.al=1;tg.hp=100;tg.ld=0;spHp(R,tg,100);tg.free=1;tg.am={};tg.fs={};tg.vb=0;tg.cr=0;tg.rlw=0;tg.st=0;tg.hist=[];gearRespawn(R,tg);grReset(tg)}},3000)}
   else{send(tg,{t:'hp',hp:Math.round(tg.hp)});if(tg!==p)send(p,{t:'hm',head:0,kill:0})}}
 // ===== مرحلة ما قبل المباراة (pre): start(pre:1) -> كل جوال يحمّل الخريطة ويرسل rdy -> go {ord,fz,tm} -> تجميد fz ثانية -> live (لكل الجاهزين بنفس اللحظة)
 // R.ph مرحلة الجولة: 0 لا جولة | 1 ننتظر rdy من الكل | 2 بعد go (تجميد) | 3 مباشر (الضرر شغال). p.pr = اللاعب ما وصله live بعد: لا يضرّ ولا يتضرر
@@ -469,7 +505,7 @@ function startGo(R){const t0=R.t0,now=Date.now();clearTimeout(R.pt);R.ph=2;R.tg=
   for(const x of ord){   // كل شي يتصفّر عند go: صحة، قتلات، نقاط، ذخيرة، قنابل
     x.go=1;x.gst=now;x.tp=now+TP_GRACE;x.hp=100;x.ld=0;x.al=1;x.k=0;x.d=0;x.pts=0;x.lh=0;x.am={};x.fs={};x.vb=0;x.cr=0;x.rlw=0;x.rk=null;
     x.gi=R.gg?{}:grStart(x);x.gl={};x.glt=0;x.lv=0;if(R.gg)x.wlk=[GG[0]];x.st=0;x.hist=[];x.gq=null;x.gu=0;x.gwin=GEAR_START;x.ls=now;x.tk=4;x.vio=0}
-  const m=JSON.stringify({t:'go',ord:R.ord,fz:FREEZE,tm:R.tm});ord.forEach(x=>sendRaw(x,m));
+  const m=JSON.stringify({t:'go',ord:R.ord,fz:FREEZE,tm:R.tm});ord.forEach(x=>sendRaw(x,m));(R.sp||[]).forEach(x=>sendRaw(x,m));
   R.timer=setTimeout(()=>endRound(R),R.tm*1000);   // ساعة الجولة تبدأ من go (نفس ساعة العميل اللي تبدأ عند go وتشمل التجميد)
   R.lvt=setTimeout(()=>{if(R.on&&R.t0===t0&&R.ph===2)liveAll(R)},FREEZE*1000)}
 function goLive(x,now,t){x.pr=0;x.am={};x.fs={};x.cr=0;x.vb=0;x.rlw=0;x.gwin=0;x.gu=now+GEAR_START+GEAR_LAG;x.gx=x.x;x.gz=x.z;sendRaw(x,t||'{"t":"live"}')}
@@ -481,7 +517,9 @@ function liveAll(R,fb){const now=Date.now();R.ph=3;R.tl0=now;clearTimeout(R.pt);
 function endRound(R){if(!R.on)return;R.on=0;clearTm(R);R.ph=0;
   if(R.gg&&!R.ggw){const pm=R.pl.filter(p=>p.pm);if(pm.length){const mx=Math.max(...pm.map(p=>p.lv|0)),top=pm.filter(p=>(p.lv|0)===mx);if(top.length===1&&mx>0)R.ggw=top[0]}}   // انتهى الوقت: الفائز أعلى درجة (لو واحد)
   if(R.tl0&&Date.now()-R.tl0>=20000)recordRound(R,R.pl.filter(p=>p.pm));   // جولات أقصر من 20ث ما تُحسب (منع زرع الإحصائيات)
-  const m={t:'end',teams:R.teams,gg:R.gg|0,win:R.ggw?R.ggw.id:'',rows:R.pl.filter(p=>p.pm).map(p=>({id:p.id,n:p.n,t:p.t,k:p.k,d:p.d,pt:p.pts|0,a:p.a|0,g:p.g||'',lv:p.lv|0}))};
+  const m={t:'end',teams:R.teams,gg:R.gg|0,win:R.ggw?R.ggw.id:'',rows:R.pl.filter(p=>p.pm).map(p=>({id:p.id,n:p.n,t:p.t,k:p.k,d:p.d,pt:p.pts|0,a:p.a|0,gv:p.gv||'',lv:p.lv|0}))};
+  picsAll(R);
+  (R.sp||[]).forEach(x=>send(x,m));
   R.pl.forEach(p=>{if(p.im)send(p,m);p.im=0;p.pm=0;p.rd=0;p.pkl=null;p.pr=0;p.rdy=0;p.go=0;p.tp=0});R.ggw=null;   // الكل يرجع للغرفة وكل واحد لازم يستعد من جديد
   lobby(R)}
 // لاعب طلع من الجولة (خروج للغرفة أو انقطع): نبلّغ اللي داخل القيم، وإذا ما بقي إلا واحد تنتهي بعد 3 ثواني
@@ -489,22 +527,25 @@ function out(R,p){if(!R.on||!p.im)return;grClear(R,p);p.im=0;p.rd=0;
   const rem=act(R).length,last=rem<2?1:0;
   bm(R,{t:'left',id:p.id,n:p.n,rem,last});if(R.ph===1)preCheck(R);   // اللي طلع كان آخر واحد ننتظره؟
   if(last){const t0=R.t0;setTimeout(()=>{if(R.on&&R.t0===t0&&act(R).length<2)endRound(R)},3000)}}
-function leave(p){const R=p.R;if(!R)return;if(R.on&&p.pm){if(R.ph===3)addRound(p,false,capK(R,Date.now()));p.pm=0}   // الخروج قبل live ما يُحسب خسارة
+function leave(p){const R=p.R;if(!R)return;if(p.spec){R.sp=R.sp.filter(x=>x!==p);p.spec=0;p.R=null;lobby(R);return}if(R.on&&p.pm){if(R.ph===3)addRound(p,false,capK(R,Date.now()));p.pm=0}   // الخروج قبل live ما يُحسب خسارة
   out(R,p);p.R=null;R.pl=R.pl.filter(x=>x!==p);
-  if(!R.pl.length){clearTm(R);clearTimeout(R.lqt);R.on=0;rooms.delete(R.code);return}
+  if(!R.pl.length){clearTm(R);clearTimeout(R.lqt);R.on=0;rooms.delete(R.code);(R.sp||[]).forEach(x=>{send(x,{t:'kicked'});x.spec=0;x.R=null});return}
   lobby(R)}
 // ===== إعادة الاتصال: join مع rj:1 + نفس code وuid يستبدل مكانك القديم (نفس الكائن: صحة/ذخيرة/قتلات/مربع) بدل لاعب جديد
 const GRACE=60000;   // مهلة إبقاء اللاعب المنقطع داخل الجولة قبل ما نطلّعه
+const ghostOf=m=>{const T=m.code&&rooms.get(String(m.code)),uk=cleanU(m.uid);return !!(T&&uk&&[...T.pl,...(T.sp||[])].some(x=>x.uk===uk&&x.gone))};
 function resume(np,m){
   const uk=cleanU(m.uid);if(!uk||!m.code)return null;
   const T=rooms.get(String(m.code));if(!T)return null;
-  const o=T.pl.find(x=>x.uk===uk&&x!==np);if(!o)return null;
+  const o=T.pl.find(x=>x.uk===uk&&x!==np)||(T.sp||[]).find(x=>x.uk===uk&&x!==np);if(!o)return null;
   const ows=o.ws;clearTimeout(o.gone);o.gone=null;
-  o.ws=np.ws;o.mc=0;
+  o.ws=np.ws;o.mc=0;o.seen={};
   if(ows&&ows!==np.ws){try{ows.terminate()}catch(e){}}   // الاتصال القديم الميت (ما يسبب leave لأن p.ws صار غيره)
   const now=Date.now();o.ls=now;o.act=now;o.tk=4;o.vio=0;   // دلو السرعة يتعبّى (بدون free حتى ما يرجّعه فحص نقاط الظهور)
   send(o,{t:'joined',id:o.id,rj:1,on:T.on?1:0,im:o.im?1:0,al:o.al?1:0,hp:Math.round(hpNow(o,now)),k:o.k|0,d:o.d|0});
   lobby(T);
+  if(o.spec)specSync(T,o);
+  sendPics(T,o);
   if(T.on&&o.im)send(o,{t:'resume',map:T.map,tm:T.tm,teams:T.teams,gg:T.gg|0,op:T.op|0,lv:o.lv|0,w:T.gg?GG[o.lv|0]:undefined,lad:T.gg?GG:undefined,pl:info(T),left:T.tg?Math.max(0,Math.round((T.tg+T.tm*1000-now)/1000)):T.tm,...(needPre(T,o)?{pre:1}:{})});
   sendStats(o);return o}
 function handle(p,m){
@@ -512,29 +553,39 @@ function handle(p,m){
   if(m.t!=='pg')p.act=now;
   if(m.t==='pg'){if(typeof m.c==='number')send(p,{t:'pg',c:m.c});return}
   if(m.t==='join'){
-    if(R)return;if(!joinOK(p.ip,now))return send(p,{t:'err',m:'محاولات كثيرة، انتظر قليلاً'});p.n=cleanN(m.n)||'لاعب';p.a=cleanA(m.a);p.g=cleanG(m.g);p.sk=cleanS(m.sk);p.pk=cleanPk(m.pk);p.wl=cleanWl(m.wl);p.wlk=null;p.uk=cleanU(m.uid);
-    let T;
+    if(R)return;if(!joinOK(p.ip,now))return send(p,{t:'err',m:'محاولات كثيرة، انتظر قليلاً'});p.n=cleanN(m.n)||'لاعب';p.a=cleanA(m.a);setG(p,cleanG(m.g));p.sk=cleanS(m.sk);p.pk=cleanPk(m.pk);p.wl=cleanWl(m.wl);p.wlk=null;p.uk=cleanU(m.uid);
+    let T,asSpec=0;
     if(m.code){if(codeBlocked(p.ip))return send(p,{t:'err',m:'محاولات كثيرة، انتظر قليلاً'});T=rooms.get(String(m.code));if(!T){codeFail(p.ip);return send(p,{t:'err',m:'الغرفة غير موجودة'})}
-      if(T.pl.length>=MAXP||T.on)return send(p,{t:'err',m:'الغرفة ممتلئة أو بدأت اللعب',rj:m.rj?1:0})}
-    else{if(rooms.size>=MAXROOMS)return send(p,{t:'err',m:'السيرفر ممتلئ'});let c;do{c=String(crypto.randomInt(100000,1000000))}while(rooms.has(c));
+      if(T.pl.length>=MAXP||T.on){if(m.rj||(T.sp||[]).length>=SPMAX)return send(p,{t:'err',m:'الغرفة ممتلئة أو بدأت اللعب',rj:m.rj?1:0});asSpec=1}}
+    else{if(rooms.size>=MAXROOMS)return send(p,{t:'err',m:'السيرفر ممتلئ'});let c;do{c=String(crypto.randomInt(10000,100000))}while(rooms.has(c));
       T={code:c,pl:[],teams:1,gg:0,op:0,kl:0,map:'train',on:0,tm:120,timer:null,t0:0};rooms.set(c,T)}
-    if(p.uk&&T.pl.some(x=>x.uk===p.uk)){if(!T.pl.length)rooms.delete(T.code);return send(p,{t:'err',m:'حسابك داخل الغرفة بالفعل'})}
+    if(p.uk&&(T.pl.some(x=>x.uk===p.uk)||(T.sp||[]).some(x=>x.uk===p.uk))){if(!T.pl.length)rooms.delete(T.code);return send(p,{t:'err',m:'حسابك داخل الغرفة بالفعل'})}
+    if(asSpec){const u=new Set((T.sp||[]).map(x=>x.si));let si=0;while(u.has(si))si++;   // أول مكان مشاهدة فاضي
+      p.R=T;p.spec=1;p.si=si;p.rd=0;p.im=0;p.pm=0;(T.sp||(T.sp=[])).push(p);
+      send(p,{t:'joined',id:p.id});lobby(T);specSync(T,p);
+      if(REMOTE)loadRec(p).then(()=>{if(p.R)sendStats(p)});else sendStats(p);return}
     p.s=pickSlot(T);p.t=p.s<PER?0:1;p.rd=0;p.im=0;p.pm=0;p.R=T;T.pl.push(p);
     send(p,{t:'joined',id:p.id});lobby(T);
     if(REMOTE)loadRec(p).then(()=>{if(p.R)sendStats(p)});else sendStats(p);return}
   if(!R)return;
   // تغيير الصورة أو الاسم (يتحدث عند الكل في الغرفة)
-  if(m.t==='rtc'){if(typeof m.to!=='string'||!m.d||typeof m.d!=='object')return;const tg=R.pl.find(x=>x.id===m.to);if(!tg||tg===p||thr(p,'rtc:'+tg.id,25,now))return;   // حد الرسائل لكل هدف (كان واحد لكل المرسل فيقطع الصوت عند 8 لاعبين)
+  if(m.t==='rtc'){if(typeof m.to!=='string'||!m.d||typeof m.d!=='object'||Array.isArray(m.d)||!Object.keys(m.d).every(k=>RTC_K[k]&&typeof m.d[k]===RTC_K[k]))return;const tg=R.pl.find(x=>x.id===m.to)||(R.sp||[]).find(x=>x.id===m.to);if(!tg||tg===p||(R.on&&(p.spec||tg.spec))||thr(p,'rtc:'+tg.id,25,now))return;   // حد الرسائل لكل هدف (كان واحد لكل المرسل فيقطع الصوت عند 8 لاعبين)
     const sd=JSON.stringify(m.d);if(sd.length>3000||!bud(p,'rb',sd.length,now,RTC_OUT)||!bud(tg,'ri',sd.length,now,RTC_IN))return;send(tg,{t:'rtc',from:p.id,d:m.d});return}
-  if(m.t==='av'){if(thr(p,'av',1000,now))return;p.a=cleanA(m.a);p.g=cleanG(m.g);if(!R.on)lobby(R);return}
+  if(m.t==='av'){if(thr(p,'av',1000,now))return;p.a=cleanA(m.a);setG(p,cleanG(m.g));if(!R.on)lobby(R);return}
   if(m.t==='wl'){if(R.on)return;p.wl=cleanWl(m.wl);return}   // تجهيز الأسلحة: بس بالغرفة قبل الجولة
   if(m.t==='pk'){if(thr(p,'pk',300,now))return;if(R.on)return;p.pk=cleanPk(m.pk);lobby(R);return}   // تغيير البيركات: بس بالغرفة قبل الجولة (أثناء الجولة مرفوض)
   if(m.t==='sk'){if(thr(p,'sk',300,now))return;p.sk=cleanS(m.sk);if(!R.on)lobby(R);return}   // تغيير السكن (يظهر عند الباقين بالجولة الجاية)
+  // ===== المشاهدين: خارج R.pl (ما ينحسبون بأي شي)، يستقبلون بس
+  if(p.R&&p.spec){const S=p.R;if(m.t==='slot'&&!S.on&&S.pl.length<MAXP){S.sp=S.sp.filter(x=>x!==p);p.spec=0;p.s=(Number.isInteger(m.s)&&m.s>=0&&m.s<MAXP&&!S.pl.some(x=>x.s===m.s))?m.s:pickSlot(S);p.t=p.s<PER?0:1;p.rd=0;p.im=0;p.pm=0;S.pl.push(p);lobby(S)}
+    else if(m.t==='spec'&&!S.sp.some(x=>x.si===(m.i|0))&&m.i>=0&&m.i<SPMAX){p.si=m.i|0;lobby(S)}return}
+  if(m.t==='spec'){const S=p.R,i=m.i|0;if(!S||S.on||i<0||i>=SPMAX||(S.sp||[]).some(x=>x.si===i))return;
+    if(S.pl[0]===p)return send(p,{t:'warn',m:'الليدر ما يقدر يصير مشاهد'});
+    S.pl=S.pl.filter(x=>x!==p);(S.sp||(S.sp=[])).push(p);p.spec=1;p.si=i;p.rd=0;lobby(S);return}
   if(m.t==='nm'){if(thr(p,'nm',1000,now))return;const n=cleanN(m.n);if(n){p.n=n;if(!R.on)lobby(R)}return}
   // ينتقل لمربع فاضي (والصف يحدد الفريق)
   if(m.t==='slot'&&!R.on){if(thr(p,'slot',300,now))return;if(!Number.isInteger(m.s)||m.s<0||m.s>=MAXP||R.pl.some(x=>x.s===m.s))return;p.s=m.s;p.t=m.s<PER?0:1;lobby(R);return}
   // الليدر يطرد لاعب (مو نفسه) إذا هو مو داخل جولة شغالة
-  if(m.t==='kick'&&R.pl[0]===p){const tg=R.pl.find(x=>x.id===m.id);if(!tg||tg===p||(R.on&&tg.im))return;send(tg,{t:'kicked'});leave(tg);try{tg.ws.close()}catch(e){}return}
+  if(m.t==='kick'&&R.pl[0]===p){const tg=R.pl.find(x=>x.id===m.id)||(R.sp||[]).find(x=>x.id===m.id);if(!tg||tg===p||(R.on&&tg.im))return;send(tg,{t:'kicked'});leave(tg);try{tg.ws.close()}catch(e){}return}
   if(m.t==='mode'&&!R.on&&R.pl[0]===p&&!R.gg){R.teams^=1;lobby(R);return}
   if(m.t==='ready'&&!R.on&&R.pl[0]!==p){if(thr(p,'rd',300,now))return;p.rd=p.rd?0:1;lobby(R);return}
   if(m.t==='cfg'&&!R.on&&R.pl[0]===p){
@@ -550,13 +601,13 @@ function handle(p,m){
     if(m.gg!=null)R.gg=m.gg?1:0;if(R.gg){R.teams=0;R.op=0}
     if(m.op!=null)R.op=m.op&&!R.gg?1:0;
     if(R.pl.length<2)return send(p,{t:'warn',m:'تحتاج لاعبين اثنين على الأقل'});
-    if(R.pl.some(x=>x!==p&&!x.rd))return send(p,{t:'warn',m:'لازم كل اللاعبين يضغطون مستعد'});
+    const nr=R.pl.filter(x=>x!==p&&!x.rd).map(x=>x.n);if(nr.length)return bcast(R,{t:'nr',n:nr});   // كل ضغطة: الكل يشوف مين مو جاهز
     if(R.teams&&!(R.pl.some(x=>x.s<PER)&&R.pl.some(x=>x.s>=PER)))return send(p,{t:'warn',m:'لازم يكون لاعب واحد على الأقل بكل فريق'});
     if(validMap(m.map))R.map=m.map;
     R.tm=Math.max(30,Math.min(7200,+m.tm||R.tm||120));R.on=1;R.t0=now;
     R.pl.forEach(x=>{x.hp=100;x.ld=0;x.al=1;x.k=0;x.d=0;x.pts=0;x.free=1;x.lh=0;x.im=1;x.pm=1;x.rd=0;x.am={};x.fs={};x.vb=0;x.cr=0;x.rlw=0;x.pkl=Object.assign({},x.pk);x.wlk=x.wl?x.wl.slice():null;x.gi=R.gg?{}:grStart(x);x.lv=0;if(R.gg)x.wlk=[GG[0]];x.gl={};x.glt=0;x.st=0;x.hist=[];x.gq=null;x.gu=0;x.gwin=GEAR_START;x.pr=PRE?1:0;x.rdy=0;x.go=0;x.tp=0});   // بيركات الجولة تتجمّد هنا
     R.ph=PRE?1:3;R.tg=PRE?0:now;R.tl0=PRE?0:now;R.ord=null;
-    bcast(R,{t:'start',map:R.map,tm:R.tm,teams:R.teams,gg:R.gg|0,op:R.op|0,lad:R.gg?GG:undefined,pl:info(R),...(PRE?{pre:1}:{})});
+    picsAll(R);bcast(R,{t:'start',map:R.map,tm:R.tm,teams:R.teams,gg:R.gg|0,op:R.op|0,lad:R.gg?GG:undefined,pl:info(R),...(PRE?{pre:1}:{})});
     if(PRE)armPre(R);else R.timer=setTimeout(()=>endRound(R),R.tm*1000);return}
   if(!R.on||!p.im)return;
   // قبل live: لا ضرر ولا قنابل ولا صواريخ (العميل ما يرسلها أصلاً، وهذا حماية من الغش)، وطلقات التجربة ما تقفل مهلة تبديل العتاد
@@ -611,6 +662,7 @@ function handle(p,m){
     if(fix)send(p,{t:'fix',x:+x.toFixed(2),z:+z.toFixed(2)});   // يرجّع الغشاش لمكانه الحقيقي
     bm(R,{t:'s',id:p.id,x:+x.toFixed(2),z:+z.toFixed(2),y:+y.toFixed(2),yw,pt,st,ts},p);return}
   // أصوات اللاعب (طلقة/قفز/نزول/تعبئة): السيرفر يمرّرها للباقي بمكانه الحقيقي المعروف عنده
+  if(m.t==='cw'){if(typeof m.w!=='string'||!has(WP,m.w)||thr(p,'cw',80,now))return;p.cw=m.w;if(R.sp&&R.sp.length){const j=JSON.stringify({t:'cw',id:p.id,w:m.w});R.sp.forEach(x=>sendRaw(x,j))}return}
   if(m.t==='fx'&&p.al){
     if(!FXK.includes(m.k))return;
     if(m.k==='shot'||m.k==='reload'||m.k==='shell'){const w=has(WM,m.w)?m.w:'ar',Wm=WM[w],am=p.am||(p.am={}),sg=!!(WP[w]&&WP[w].pel);
@@ -723,7 +775,7 @@ function handle(p,m){
     const lt=Math.max(0,Math.min(500,+m.lt||0)),T=now-lt,hs=tg.hist||[];let gx=tg.x,gz=tg.z;
     if(hs.length){if(T<=hs[0].t){gx=hs[0].x;gz=hs[0].z}else for(let i=hs.length-1;i>=0;i--){if(hs[i].t<=T){const a=hs[i],b=hs[i+1];if(b){const f=(T-a.t)/Math.max(1,b.t-a.t);gx=a.x+(b.x-a.x)*f;gz=a.z+(b.z-a.z)*f}else{gx=a.x;gz=a.z}break}}}
     // نرفض لو اللي ادّعاه العميل عن مكان الهدف بعيد عن مكانه الحقيقي وقتها
-    if(!Number.isFinite(m.tx)||!Number.isFinite(m.tz)||Math.hypot(m.tx-gx,m.tz-gz)>3)return;   // tx/tz إلزامية (العميل يرسلها دائماً)
+    if(!Number.isFinite(m.tx)||!Number.isFinite(m.tz)||Math.hypot(m.tx-gx,m.tz-gz)>HIT_TOL)return;   // tx/tz إلزامية (العميل يرسلها دائماً)
     const dist=Math.hypot(gx-p.x,gz-p.z);if(dist>150)return;
     if(W.melee&&dist>W.reach+1.5)return;                                             // الطعنة قريبة المدى: الهدف لازم يكون جنبك (مع سماح للتأخير)
     if(![m.hx,m.hy,m.hz,m.sx,m.sz].every(Number.isFinite))return;                 // لازم نقطة الإصابة ومكان الرامي
@@ -734,7 +786,7 @@ function handle(p,m){
     // الوضعية وقت الطلقة: كل الوضعيات اللي مرّ فيها الهدف من (T-350) لين الحين (الانتقال عند العميل ياخذ ~0.3ث)، وتنقبل الإصابة لو تناسب وحدة منها
     const sts=new Set([tg.st|0]);for(const h of hs)if(h.t>=T-350)sts.add(h.st|0);
     const rel=m.hy-ty,hr=Math.hypot(m.hx-gx,m.hz-gz);let okz=0,okh=0;
-    for(const si of sts){const S=STN[si];if(hr>S.far||rel>S.top)continue;                // نقطة الإصابة لازم تكون على جسمه بهالوضعية
+    for(const si of sts){const S=STN[si];if(hr>S.far*HIT_FAR_K||rel>S.top)continue;                // نقطة الإصابة لازم تكون على جسمه بهالوضعية
       if(zn===2){if(rel>=S.hd&&hr>=S.hf){okh=1;okz=1}else if(rel>=S.body)okz=1}      // رأس بمكان غلط ينحسب صدر (لو مكانه مقبول كصدر)
       else if(zn===5?rel<=S.leg:(zn===1||zn===3)?rel>=S.body:1)okz=1}                 // الرجل ما تكون عند الصدر، والصدر/البطن ما يكونون عند القدم
     if(!okz)return;if(zn===2&&!okh)zn=1;
@@ -745,10 +797,10 @@ function handle(p,m){
     p.lh=now;const hd=zn===2?1:0,
       dmg=W.dmg*(W.pel?pn:1)*rangeK(W,dist)*zoneK(W,zn);   // الضرر = ضرر السلاح × (عدد الخرطوش اللي أصابت للشوتقن، m.n) × نقص المسافة × منطقة الجسم
     if(!Number.isFinite(dmg)||dmg<=0)return;
-    tg.hp=hpNow(tg,now)-dmg;tg.ld=now;
+    tg.hp=hpNow(tg,now)-dmg;tg.ld=now;spHp(R,tg,tg.hp);
     if(tg.hp<=0){tg.hp=0;tg.al=0;p.k++;p.pts=(p.pts|0)+killPts(p);vulture(p,now);tg.d++;grClear(R,tg);
       send(tg,{t:'hp',hp:0});send(p,{t:'hm',head:hd,kill:1});bm(R,{t:'die',id:tg.id,by:p.id});ggKill(R,p);klCheck(R);
-      setTimeout(()=>{if(tg.R===R&&R.on&&R.t0===t0&&tg.im){tg.al=1;tg.hp=100;tg.ld=0;tg.free=1;tg.am={};tg.fs={};tg.vb=0;tg.cr=0;tg.rlw=0;tg.st=0;tg.hist=[];gearRespawn(R,tg);grReset(tg)}},3000)}
+      setTimeout(()=>{if(tg.R===R&&R.on&&R.t0===t0&&tg.im){tg.al=1;tg.hp=100;tg.ld=0;spHp(R,tg,100);tg.free=1;tg.am={};tg.fs={};tg.vb=0;tg.cr=0;tg.rlw=0;tg.st=0;tg.hist=[];gearRespawn(R,tg);grReset(tg)}},3000)}
     else{send(tg,{t:'hp',hp:Math.round(tg.hp)});send(p,{t:'hm',head:hd,kill:0})}}
 }
 wss.on('connection',(ws,req)=>{
@@ -756,21 +808,27 @@ wss.on('connection',(ws,req)=>{
   let p={id:'p'+nid++,ws,pk:{b:'',g:'',r:''},n:'لاعب',t:0,x:0,z:-300,hp:100,ld:0,al:1,k:0,d:0,lh:0,ls:Date.now(),free:1,R:null,mc:0,rd:0,im:0,pm:0};
   ws.P=p;p.ip=ip;p.act=Date.now();
   const hsT=setTimeout(()=>{if(!(ws.P&&ws.P.R)){try{ws.terminate()}catch(e){}}},HS_MS);ws.once('close',()=>clearTimeout(hsT));   // اتصال ما انضم لغرفة خلال HS_MS يُقطع
-  ws.on('message',raw=>{if(++p.mc>200)return;let m;try{m=JSON.parse(raw)}catch(e){return}if(!m||typeof m!=='object')return;
-    if(m.t==='join'&&!ws.G){   // بوابة الحساب: uid مربوط بحساب لازم معه توكن. رسائل ما بعد الانضمام تنتظر نتيجة البوابة وتنعاد بنفس الترتيب
+  ws.on('message',raw=>{const RL=raw.length;if(++p.mc>200||!bud(p,'in',RL,Date.now(),300000))return;let m;try{m=JSON.parse(raw)}catch(e){return}if(!m||typeof m!=='object')return;
+    if(RL>8192&&m.t!=='av'&&m.t!=='join')return;   // فقط join/av (يحملان الصورة) يتجاوزان 8KB؛ ميزانية 300KB/ث لكل اتصال
+    if(m.t==='join'&&!ws.GPASS){   // بوابة الحساب: uid مربوط بحساب لازم معه توكن. رسائل ما بعد الانضمام تنتظر نتيجة البوابة وتنعاد بنفس الترتيب
       if(ws.GP)return;ws.GP=1;ws.GQ=[];
       gate(cleanU(m.uid),m.tok).then(rs=>{ws.GP=0;const q=ws.GQ;ws.GQ=null;if(ws.readyState!==1)return;
-        if(rs==='ok'){ws.G=1;ws.emit('message',raw);for(const x of q)ws.emit('message',x)}
+        if(rs==='ok'){ws.GPASS=1;try{ws.emit('message',raw)}finally{ws.GPASS=0}for(const x of q)ws.emit('message',x)}
         else send(p,{t:'err',m:'هذا الحساب مرتبط ببريد: سجّل دخولك من الإعدادات',c:'login',rj:m.rj?1:0})
       }).catch(e=>{ws.GP=0;ws.GQ=null;console.error('gate',e&&e.message||e);send(p,{t:'err',m:'الخدمة مشغولة، حاول بعد قليل',rj:m.rj?1:0})});return}
     if(ws.GP&&m.t!=='pg'){if(ws.GQ&&ws.GQ.length<8)ws.GQ.push(raw);return}
-    if(m.t==='join'&&m.rj&&!p.R){const o=resume(p,m);if(o){p=o;ws.P=o;return}   // صار هذا الاتصال يمثّل اللاعب القديم
+    if(m.t==='join'&&!p.R&&(m.rj||ghostOf(m))){const o=resume(p,m);   // rj = إعادة اتصال تلقائية. أو دخول عادي بالكود وحسابي له مكان محفوظ (التطبيق انقفل): يرجع لمكانه بدل "حسابك داخل الغرفة"
+      if(o){p=o;ws.P=o;return}   // صار هذا الاتصال يمثّل اللاعب القديم
       if(m.code&&!rooms.get(String(m.code))){if(codeBlocked(p.ip))return;codeFail(p.ip);return send(p,{t:'err',m:'الغرفة غير موجودة',rj:1})}}
     try{handle(p,m)}catch(e){console.error('handler error',m&&m.t,e&&e.stack||e)}});
-  ws.on('close',()=>{
+  ws.on('close',code=>{
     if(p.ws!==ws)return;   // اتصال قديم انستبدل: ما نسوي شي
-    // انقطاع وسط جولة: نعطيه مهلة يرجع (rj) بدل ما نطلّعه فوراً ونحسبها خسارة وننهي الجولة
-    if(p.R&&p.R.on&&p.im&&p.uk&&!p.gone){const pp=p;p.gone=setTimeout(()=>{pp.gone=null;if(pp.ws===ws)leave(pp)},GRACE);return}
+    // إغلاق نظيف (1000/1001) = اللاعب ضغط خروج: يطلع فوراً. أي شي ثاني (1006: الجوال نام / الشبكة تغيّرت / التطبيق راح للخلفية) = انقطاع: نحفظ مكانه GRACE
+    // وهو بالغرفة أو بالجولة (قبل كان بالجولة بس: بالغرفة يطلع فوراً وإذا كان لحاله تنحذف الغرفة وإعادة الاتصال تفشل)
+    const R=p.R,clean=code===1000||code===1001;
+    if(R&&!clean&&p.uk&&!p.gone&&(!R.on||p.im||p.spec)){const pp=p;
+      if(!R.on){p.rd=0;lobby(R)}   // مو جاهز لين يرجع (الليدر يشوفه بإشعار "غير جاهز")
+      p.gone=setTimeout(()=>{pp.gone=null;if(pp.ws===ws)leave(pp)},GRACE);return}
     leave(p)});
   ws.on('error',()=>{});
 });

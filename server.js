@@ -211,7 +211,9 @@ const setG=(p,g)=>{p.g=g;p.gv=gvOf(g)};
 // الصورة تُرسل لكل مشاهد مرة واحدة (رسالة pic) ولين تتغير: x.seen[id]=gv. القوائم (lobby/start/resume/end) تحمل gv فقط. الترتيب على نفس الاتصال مضمون: pic تسبق القائمة
 function sendPics(R,x){const sn=x.seen||(x.seen={});for(const q of R.pl)if(q!==x&&q.g&&sn[q.id]!==q.gv){sn[q.id]=q.gv;send(x,{t:'pic',id:q.id,gv:q.gv,g:q.g})}}
 const picsAll=R=>{R.pl.forEach(x=>sendPics(R,x));(R.sp||[]).forEach(x=>sendPics(R,x))};
-const info=R=>R.pl.map(p=>({id:p.id,n:p.n,t:p.t,s:p.s,r:p.rd?1:0,a:p.a|0,gv:p.gv||'',sk:p.sk||'',pk:p.pkl||p.pk||{b:'',g:'',r:''},lv:p.lv|0}));
+const LD=R=>{const l=R.ld;return l&&(R.pl.includes(l)||(R.sp||[]).includes(l))?l:R.pl[0]};   // الليدر: R.ld (ممكن يكون مشاهد) وإلا أول لاعب
+const LDMSG=new Set(['kick','vmute','lead','mode','cfg','go']);   // رسائل الليدر: تمر حتى لو هو مشاهد
+const info=R=>R.pl.map(p=>({id:p.id,n:p.n,t:p.t,s:p.s,r:p.rd?1:0,vm:p.vm?1:0,a:p.a|0,gv:p.gv||'',sk:p.sk||'',pk:p.pkl||p.pk||{b:'',g:'',r:''},lv:p.lv|0}));
 // ===== تخزين إحصائيات اللاعبين: Upstash Redis المجاني (لو UPSTASH_REDIS_REST_URL و UPSTASH_REDIS_REST_TOKEN موجودين) وإلا ملف JSON: قتلات / موتات / جولات / فوز، مربوطة بمعرّف سري ينشئه الجهاز ويرسله uid
 // المفتاح المحفوظ هو sha256(uid) فلو تسرّب الملف ما ينكشف المعرّف نفسه. على Render المجاني الملفات تضيع مع كل نشر،
 // فاربط قرص دائم وحط مساره في DATA_DIR (مثلاً /var/data)
@@ -235,7 +237,8 @@ function flush(){if(!dirty)return;dirty=0;
   try{fs.mkdirSync(DATA_DIR,{recursive:true});const tmp=DB_FILE+'.tmp';fs.writeFileSync(tmp,JSON.stringify(DB));fs.renameSync(tmp,DB_FILE)}   // كتابة ملف مؤقت ثم استبدال: ما يتخرب الملف لو انقطع التيار
   catch(e){console.error('save failed',e.message);dirty=1}}
 function touchDB(){dirty=1;if(!saveT)saveT=setTimeout(()=>{saveT=null;flush()},3000)}
-let uxs=[];process.on('uncaughtException',e=>{console.error('uncaught',e&&e.stack||e);const n=Date.now();uxs=uxs.filter(t=>n-t<60000);uxs.push(n);if(uxs.length>=10){try{flush();aflush()}catch(_){}process.exit(1)}});   // 10 أخطاء بالدقيقة: نحفظ ونخرج ليعيد المنصّة التشغيلprocess.on('unhandledRejection',e=>console.error('unhandled',e&&e.stack||e));
+let uxs=[];process.on('uncaughtException',e=>{console.error('uncaught',e&&e.stack||e);const n=Date.now();uxs=uxs.filter(t=>n-t<60000);uxs.push(n);if(uxs.length>=10){try{flush();aflush()}catch(_){}process.exit(1)}});   // 10 أخطاء بالدقيقة: نحفظ ونخرج ليعيد المنصّة التشغيل
+process.on('unhandledRejection',e=>console.error('unhandled',e&&e.stack||e));
 for(const sg of['SIGTERM','SIGINT'])process.on(sg,()=>{flush();process.exit(0)});
 const cleanU=u=>typeof u==='string'&&/^[a-f0-9]{32}$/.test(u)?crypto.createHash('sha256').update(u).digest('hex').slice(0,32):'';
 // ===== حسابات: بريد + كلمة سر، وجهاز واحد فقط في نفس الوقت =====
@@ -406,7 +409,8 @@ function gRoute(q,r,path){
       if(!safeEq(p.cc,String(m.cc||'').trim()))return out(401,{e:'cc'});
       const em=p.em,eh=ehOf(em);let a=await accGet(eh);
       if(a){
-        GP.delete(sid);const nt=newTok(a);await accPut(a);kickUk(a.uk,'login');
+        GP.delete(sid);if(!a.g){a.g=1;a.h=''}   // قوقل أثبت ملكية البريد: نلغي كلمة سر سجّلها غير المالك قبل التحقق
+        const nt=newTok(a);await accPut(a);kickUk(a.uk,'login');
         return out(200,{mode:'login',uid:decU(a.uid),tok:nt,snap:a.snap||{},em:maskE(a.em),np:a.h?0:1});
       }
       const uid=cleanUid(m.uid),sn=okSnap(m.snap)||{};
@@ -462,7 +466,7 @@ function recordRound(R,list){if(list.length<2)return;if(new Set(list.map(p=>p.ip
   else if(R.teams){const s=[0,0];list.forEach(p=>{s[p.t]+=p.k|0});if(s[0]!==s[1]){const wt=s[0]>s[1]?0:1;list.forEach(p=>{if(p.t===wt)win.add(p)})}}
   else{const mx=Math.max(...list.map(p=>p.k|0)),top=list.filter(p=>(p.k|0)===mx);if(mx>0&&top.length===1)win.add(top[0])}
   list.forEach(p=>{addRound(p,win.has(p),cap);sendStats(p)})}
-const lobbyNow=R=>{R.lq=0;R.lt=Date.now();if(!R.pl.length)return;picsAll(R);bcast(R,{t:'lobby',pl:info(R),teams:R.teams,gg:R.gg|0,op:R.op|0,kl:R.gg?0:(R.kl|0),host:R.pl[0].id,sp:(R.sp||[]).map(x=>({id:x.id,n:x.n,i:x.si})),code:R.code,map:R.map,tm:R.tm,on:R.on})};
+const lobbyNow=R=>{R.lq=0;R.lt=Date.now();if(!R.pl.length)return;picsAll(R);bcast(R,{t:'lobby',pl:info(R),teams:R.teams,gg:R.gg|0,op:R.op|0,kl:R.gg?0:(R.kl|0),host:LD(R).id,sp:(R.sp||[]).map(x=>({id:x.id,n:x.n,i:x.si,vm:x.vm?1:0})),code:R.code,map:R.map,tm:R.tm,on:R.on})};
 // تجميع رسائل الغرفة: أقصى رسالة كل LOBBY_MS (كل رسالة تحمل صور كل اللاعبين: كانت تضخّم عرض النطاق)
 const spHp=(R,p,hp)=>{if(!R||!R.sp||!R.sp.length)return;const m=JSON.stringify({t:'ph',id:p.id,hp:Math.max(0,Math.min(100,Math.round(hp))),rg:p.pkl&&p.pkl.r==='recover'?1.4:1});R.sp.forEach(x=>sendRaw(x,m))};   // صحة لاعب للمشاهدين (التعافي يحسبه المشاهد بنفس معادلة hpNow)
 const specSync=(T,o)=>{if(!T.on)return;lobbyNow(T);const now=Date.now();   // مشاهد دخل/رجع وسط الجولة: يشوف الجولة مباشرة (ما ينتظر ولا ينحسب)
@@ -527,8 +531,9 @@ function out(R,p){if(!R.on||!p.im)return;grClear(R,p);p.im=0;p.rd=0;
   const rem=act(R).length,last=rem<2?1:0;
   bm(R,{t:'left',id:p.id,n:p.n,rem,last});if(R.ph===1)preCheck(R);   // اللي طلع كان آخر واحد ننتظره؟
   if(last){const t0=R.t0;setTimeout(()=>{if(R.on&&R.t0===t0&&act(R).length<2)endRound(R)},3000)}}
-function leave(p){const R=p.R;if(!R)return;if(p.spec){R.sp=R.sp.filter(x=>x!==p);p.spec=0;p.R=null;lobby(R);return}if(R.on&&p.pm){if(R.ph===3)addRound(p,false,capK(R,Date.now()));p.pm=0}   // الخروج قبل live ما يُحسب خسارة
-  out(R,p);p.R=null;R.pl=R.pl.filter(x=>x!==p);
+function leave(p){const R=p.R;if(!R)return;if(p.spec){if(R.ld===p)R.ld=null;R.sp=R.sp.filter(x=>x!==p);p.spec=0;p.R=null;lobby(R);return}if(R.on&&p.pm){if(R.ph===3)addRound(p,false,capK(R,Date.now()));p.pm=0}   // الخروج قبل live ما يُحسب خسارة
+  out(R,p);p.R=null;R.pl=R.pl.filter(x=>x!==p);if(R.ld===p)R.ld=null;
+  if(!R.pl.length&&R.ld&&(R.sp||[]).includes(R.ld)){const L=R.ld;R.sp=R.sp.filter(x=>x!==L);L.spec=0;L.s=pickSlot(R);L.t=L.s<PER?0:1;L.rd=0;L.im=0;L.pm=0;R.pl.push(L)}   // الليدر كان يشاهد وآخر لاعب طلع: يرجع يلعب بدل ما تنقفل الغرفة
   if(!R.pl.length){clearTm(R);clearTimeout(R.lqt);R.on=0;rooms.delete(R.code);(R.sp||[]).forEach(x=>{send(x,{t:'kicked'});x.spec=0;x.R=null});return}
   lobby(R)}
 // ===== إعادة الاتصال: join مع rj:1 + نفس code وuid يستبدل مكانك القديم (نفس الكائن: صحة/ذخيرة/قتلات/مربع) بدل لاعب جديد
@@ -570,25 +575,30 @@ function handle(p,m){
   if(!R)return;
   // تغيير الصورة أو الاسم (يتحدث عند الكل في الغرفة)
   if(m.t==='rtc'){if(typeof m.to!=='string'||!m.d||typeof m.d!=='object'||Array.isArray(m.d)||!Object.keys(m.d).every(k=>RTC_K[k]&&typeof m.d[k]===RTC_K[k]))return;const tg=R.pl.find(x=>x.id===m.to)||(R.sp||[]).find(x=>x.id===m.to);if(!tg||tg===p||(R.on&&(p.spec||tg.spec))||thr(p,'rtc:'+tg.id,25,now))return;   // حد الرسائل لكل هدف (كان واحد لكل المرسل فيقطع الصوت عند 8 لاعبين)
+    if(p.vm&&m.d.v!==undefined)return;   // الليدر كاتم صوته: ما يوصل منه أي صوت
     const sd=JSON.stringify(m.d);if(sd.length>3000||!bud(p,'rb',sd.length,now,RTC_OUT)||!bud(tg,'ri',sd.length,now,RTC_IN))return;send(tg,{t:'rtc',from:p.id,d:m.d});return}
   if(m.t==='av'){if(thr(p,'av',1000,now))return;p.a=cleanA(m.a);setG(p,cleanG(m.g));if(!R.on)lobby(R);return}
   if(m.t==='wl'){if(R.on)return;p.wl=cleanWl(m.wl);return}   // تجهيز الأسلحة: بس بالغرفة قبل الجولة
   if(m.t==='pk'){if(thr(p,'pk',300,now))return;if(R.on)return;p.pk=cleanPk(m.pk);lobby(R);return}   // تغيير البيركات: بس بالغرفة قبل الجولة (أثناء الجولة مرفوض)
   if(m.t==='sk'){if(thr(p,'sk',300,now))return;p.sk=cleanS(m.sk);if(!R.on)lobby(R);return}   // تغيير السكن (يظهر عند الباقين بالجولة الجاية)
   // ===== المشاهدين: خارج R.pl (ما ينحسبون بأي شي)، يستقبلون بس
-  if(p.R&&p.spec){const S=p.R;if(m.t==='slot'&&!S.on&&S.pl.length<MAXP){S.sp=S.sp.filter(x=>x!==p);p.spec=0;p.s=(Number.isInteger(m.s)&&m.s>=0&&m.s<MAXP&&!S.pl.some(x=>x.s===m.s))?m.s:pickSlot(S);p.t=p.s<PER?0:1;p.rd=0;p.im=0;p.pm=0;S.pl.push(p);lobby(S)}
+  if(p.R&&p.spec&&!(LD(p.R)===p&&LDMSG.has(m.t))){const S=p.R;if(m.t==='slot'&&!S.on&&S.pl.length<MAXP){S.sp=S.sp.filter(x=>x!==p);p.spec=0;p.s=(Number.isInteger(m.s)&&m.s>=0&&m.s<MAXP&&!S.pl.some(x=>x.s===m.s))?m.s:pickSlot(S);p.t=p.s<PER?0:1;p.rd=0;p.im=0;p.pm=0;S.pl.push(p);lobby(S)}
     else if(m.t==='spec'&&!S.sp.some(x=>x.si===(m.i|0))&&m.i>=0&&m.i<SPMAX){p.si=m.i|0;lobby(S)}return}
   if(m.t==='spec'){const S=p.R,i=m.i|0;if(!S||S.on||i<0||i>=SPMAX||(S.sp||[]).some(x=>x.si===i))return;
-    if(S.pl[0]===p)return send(p,{t:'warn',m:'الليدر ما يقدر يصير مشاهد'});
+    if(LD(S)===p){if(S.pl.length<2)return send(p,{t:'warn',m:'لازم يكون فيه لاعب ثاني بالغرفة قبل ما تصير مشاهد'});S.ld=p}   // الليدر يبقى ليدر وهو مشاهد
     S.pl=S.pl.filter(x=>x!==p);(S.sp||(S.sp=[])).push(p);p.spec=1;p.si=i;p.rd=0;lobby(S);return}
   if(m.t==='nm'){if(thr(p,'nm',1000,now))return;const n=cleanN(m.n);if(n){p.n=n;if(!R.on)lobby(R)}return}
   // ينتقل لمربع فاضي (والصف يحدد الفريق)
   if(m.t==='slot'&&!R.on){if(thr(p,'slot',300,now))return;if(!Number.isInteger(m.s)||m.s<0||m.s>=MAXP||R.pl.some(x=>x.s===m.s))return;p.s=m.s;p.t=m.s<PER?0:1;lobby(R);return}
   // الليدر يطرد لاعب (مو نفسه) إذا هو مو داخل جولة شغالة
-  if(m.t==='kick'&&R.pl[0]===p){const tg=R.pl.find(x=>x.id===m.id)||(R.sp||[]).find(x=>x.id===m.id);if(!tg||tg===p||(R.on&&tg.im))return;send(tg,{t:'kicked'});leave(tg);try{tg.ws.close()}catch(e){}return}
-  if(m.t==='mode'&&!R.on&&R.pl[0]===p&&!R.gg){R.teams^=1;lobby(R);return}
-  if(m.t==='ready'&&!R.on&&R.pl[0]!==p){if(thr(p,'rd',300,now))return;p.rd=p.rd?0:1;lobby(R);return}
-  if(m.t==='cfg'&&!R.on&&R.pl[0]===p){
+  if(m.t==='kick'&&LD(R)===p){const tg=R.pl.find(x=>x.id===m.id)||(R.sp||[]).find(x=>x.id===m.id);if(!tg||tg===p||(R.on&&tg.im))return;send(tg,{t:'kicked'});leave(tg);try{tg.ws.close()}catch(e){}return}
+  // الليدر يكتم/يفك كتم صوت لاعب أو مشاهد (مو نفسه): السيرفر يوقف صوته، واللاعب يشوف الإشعار من حالة vm بالـlobby
+  if(m.t==='vmute'&&LD(R)===p){if(thr(p,'vmute',300,now))return;const tg=R.pl.find(x=>x.id===m.id)||(R.sp||[]).find(x=>x.id===m.id);if(!tg||tg===p)return;tg.vm=m.on?1:0;lobbyNow(R);return}
+  // الليدر ينقل القيادة للاعب (مو مشاهد) قبل بداية الجولة: الليدر هو أول واحد بـR.pl
+  if(m.t==='lead'&&LD(R)===p&&!R.on){if(thr(p,'lead',500,now))return;const tg=R.pl.find(x=>x.id===m.id);if(!tg||tg===p)return;R.pl=[tg,...R.pl.filter(x=>x!==tg)];R.ld=tg;p.rd=0;tg.rd=0;lobbyNow(R);return}
+  if(m.t==='mode'&&!R.on&&LD(R)===p&&!R.gg){R.teams^=1;lobby(R);return}
+  if(m.t==='ready'&&!R.on&&LD(R)!==p){if(thr(p,'rd',300,now))return;p.rd=p.rd?0:1;lobby(R);return}
+  if(m.t==='cfg'&&!R.on&&LD(R)===p){
     if(validMap(m.map))R.map=m.map;
     if(+m.tm)R.tm=Math.max(30,Math.min(7200,+m.tm));   // الوقت: من 30ث إلى 120 دقيقة، والزيادة/النقص يُقصّ للحد
     if(m.kl!=null){const k=Math.floor(+m.kl);R.kl=Number.isFinite(k)&&k>0?Math.max(1,Math.min(KL_MAX,k)):0}   // 0/فاضي = بدون حد
@@ -597,10 +607,10 @@ function handle(p,m){
     lobby(R);return}
   // خروج من القيم الشغال إلى الغرفة (يبقى في الغرفة)
   if(m.t==='quit'){if(R.on&&p.im){out(R,p);lobby(R)}return}
-  if(m.t==='go'&&R.pl[0]===p&&!R.on){
+  if(m.t==='go'&&LD(R)===p&&!R.on){
     if(m.gg!=null)R.gg=m.gg?1:0;if(R.gg){R.teams=0;R.op=0}
     if(m.op!=null)R.op=m.op&&!R.gg?1:0;
-    if(R.pl.length<2)return send(p,{t:'warn',m:'تحتاج لاعبين اثنين على الأقل'});
+    if(R.pl.length<2)return send(p,{t:'warn',m:p.spec?'تحتاج لاعبين اثنين على الأقل ضد بعض (انت مشاهد)':'تحتاج لاعبين اثنين على الأقل'});
     const nr=R.pl.filter(x=>x!==p&&!x.rd).map(x=>x.n);if(nr.length)return bcast(R,{t:'nr',n:nr});   // كل ضغطة: الكل يشوف مين مو جاهز
     if(R.teams&&!(R.pl.some(x=>x.s<PER)&&R.pl.some(x=>x.s>=PER)))return send(p,{t:'warn',m:'لازم يكون لاعب واحد على الأقل بكل فريق'});
     if(validMap(m.map))R.map=m.map;

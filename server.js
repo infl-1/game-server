@@ -162,7 +162,13 @@ function segBox(a,b,B){const E=.1,c=Math.cos(B[6]),s=Math.sin(B[6]);   // yaw ب
     if(Math.abs(d)<1e-9){if(o[i]<-h||o[i]>h)return false}
     else{let u=(-h-o[i])/d,v=(h-o[i])/d;if(u>v){const t=u;u=v;v=t}t0=Math.max(t0,u);t1=Math.min(t1,v);if(t0>t1)return false}}
   return true}
-const wallBetween=(md,a,b)=>{if(!md||!md.b.length)return false;for(const B of md.b)if(segBox(a,b,B))return true;return false};
+// فلتر سريع قبل الفحص الدقيق: الصندوق البعيد عن الخط ما ينفحص (نفس النتيجة وأخف على المعالج)
+const wallBetween=(md,a,b)=>{if(!md||!md.b.length)return false;
+  const x0=Math.min(a[0],b[0]),x1=Math.max(a[0],b[0]),y0=Math.min(a[1],b[1]),y1=Math.max(a[1],b[1]),z0=Math.min(a[2],b[2]),z1=Math.max(a[2],b[2]);
+  for(const B of md.b){const r=B.r||(B.r=Math.hypot(B[3],B[5]));
+    if(B[0]+r<x0||B[0]-r>x1||B[2]+r<z0||B[2]-r>z1||B[1]+B[4]<y0||B[1]-B[4]>y1)continue;
+    if(segBox(a,b,B))return true}
+  return false};
 // ارتفاع أعلى سطح تحت النقطة (أعلى صندوق يحتويها أفقياً وسطحه ≤ y+0.6): للكشف عن التحليق
 function groundY(md,x,z,y){let g=0;for(const B of md.b){const c=Math.cos(B[6]),sn=Math.sin(B[6]),dx=x-B[0],dz=z-B[2],lx=dx*c-dz*sn,lz=dx*sn+dz*c;
   if(Math.abs(lx)<=B[3]&&Math.abs(lz)<=B[5]){const t=B[1]+B[4];if(t<=y+.6&&t>g)g=t}}return g}
@@ -196,9 +202,9 @@ const setG=(p,g)=>{p.g=g;p.gv=gvOf(g)};
 // الصورة تُرسل لكل مشاهد مرة واحدة (رسالة pic) ولين تتغير: x.seen[id]=gv. القوائم (lobby/start/resume/end) تحمل gv فقط. الترتيب على نفس الاتصال مضمون: pic تسبق القائمة
 function sendPics(R,x){const sn=x.seen||(x.seen={});for(const q of R.pl)if(q!==x&&q.g&&sn[q.id]!==q.gv){sn[q.id]=q.gv;send(x,{t:'pic',id:q.id,gv:q.gv,g:q.g})}}
 const picsAll=R=>{R.pl.forEach(x=>sendPics(R,x));(R.sp||[]).forEach(x=>sendPics(R,x))};
-const LD=R=>{const l=R.ld;return l&&(R.pl.includes(l)||(R.sp||[]).includes(l))?l:R.pl[0]};   // الليدر: R.ld (ممكن يكون مشاهد) وإلا أول لاعب
-const LDMSG=new Set(['kick','vmute','lead','mode','cfg','go']);   // رسائل الليدر: تمر حتى لو هو مشاهد
-const info=R=>R.pl.map(p=>({id:p.id,n:p.n,t:p.t,s:p.s,r:p.rd?1:0,vm:p.vm?1:0,a:p.a|0,gv:p.gv||'',sk:p.sk||'',pk:p.pkl||p.pk||{b:'',g:'',r:''},lv:p.lv|0}));
+const LD=R=>{const l=R.ld;return l&&(R.pl.includes(l)||(R.sp||[]).includes(l))?l:R.pl.find(x=>!x.bot)||(R.sp||[])[0]||R.pl[0]};   // الليدر: R.ld (ممكن يكون مشاهد) وإلا أول لاعب
+const LDMSG=new Set(['kick','vmute','lead','botteam','mode','cfg','go']);   // رسائل الليدر: تمر حتى لو هو مشاهد
+const info=R=>R.pl.map(p=>({id:p.id,n:p.n,t:p.t,s:p.s,r:p.rd||p.bot?1:0,vm:p.vm?1:0,a:p.a|0,gv:p.gv||'',sk:p.sk||'',pk:p.pkl||p.pk||{b:'',g:'',r:''},lv:p.lv|0,bg:p.bg||''}));
 // ===== تخزين إحصائيات اللاعبين: Upstash Redis المجاني (لو UPSTASH_REDIS_REST_URL و UPSTASH_REDIS_REST_TOKEN موجودين) وإلا ملف JSON: قتلات / موتات / جولات / فوز، مربوطة بمعرّف سري ينشئه الجهاز ويرسله uid
 // المفتاح المحفوظ هو sha256(uid) فلو تسرّب الملف ما ينكشف المعرّف نفسه. على Render المجاني الملفات تضيع مع كل نشر،
 // فاربط قرص دائم وحط مساره في DATA_DIR (مثلاً /var/data)
@@ -464,15 +470,22 @@ const shotCap=(p,w)=>{const m=WM[w].mag,r=RSV(w),v=p.vb|0;return m+r+v*(m+Math.c
 function vulture(p,now){if(p.pkl&&p.pkl.g==='vulture')p.vb=(p.vb|0)+1;if(!(p.pkl&&(p.pkl.g==='vulture'||p.pkl.g==='quickfix'))||!p.al||now-(p.vt||0)<2000)return;p.vt=now;p.hp=Math.min(100,p.hp+50);send(p,{t:'hl',hp:Math.round(hpNow(p,now))});spHp(p.R,p,hpNow(p,now))}
 const hpNow=(p,t)=>Math.min(100,p.hp+25*(p.pkl&&p.pkl.r==='recover'?1.4:1)*Math.max(0,(t-p.ld-5000)/1000));   // recover تعافٍ سريع: +40%
 // ضرر قنبلة: نفس منطق الإصابة (صحة + قتل + إعادة ظهور). الانتحار ما يحسب قتلة
+// الرسبنة: 4 ثواني مع إعادة القتل، وإذا تخطاها اللاعب ترجع عند 3 ثواني (مو قبل)
+// مجموع ضرر كل مهاجم وعدد إصاباته (للوحة إعادة القتل)
+function hurtLog(tg,p,d,now){if(!tg.dl||now-(tg.ld||0)>6000)tg.dl={};const e=tg.dl[p.id]||(tg.dl[p.id]={d:0,n:0});e.d+=d;e.n++}
+function reviveLater(R,tg,t0,cam){
+  const go=()=>{tg.skip=null;if(tg.R===R&&R.on&&R.t0===t0&&tg.im){tg.al=1;tg.hp=100;tg.ld=0;spHp(R,tg,100);tg.free=1;tg.am={};tg.fs={};tg.vb=0;tg.cr=0;tg.rlw=0;tg.st=0;tg.hist=[];gearRespawn(R,tg);grReset(tg)}};
+  const min=Date.now()+3000;clearTimeout(tg.rsT);tg.rsT=setTimeout(go,cam?4000:3000);
+  tg.skip=cam?()=>{tg.skip=null;clearTimeout(tg.rsT);tg.rsT=setTimeout(go,Math.max(0,min-Date.now()))}:null}
 function nade(R,p,tg,dmg,now,ty){   // يرجع 1 لو الضربة قتلت خصم (للسلّم بطور لعبة الأسلحة)
   if(p.pr||tg.pr||!Number.isFinite(dmg)||dmg<=0)return 0;const was=tg.al;nade0(R,p,tg,dmg,now,ty);return was&&!tg.al&&tg!==p?1:0}
 function nade0(R,p,tg,dmg,now,ty){const t0=R.t0;   // ty: 'x' متفجرات (frag/mine) | 'f' نار (مولوتوف/حارقة) | بدون = ضرر عادي (اصطدام مباشر). السترة الواقية (vest) تنقص 40% من x و f
   if((ty==='x'||ty==='f')&&tg.pkl&&tg.pkl.r==='vest')dmg*=.6;
-  tg.hp=hpNow(tg,now)-dmg;tg.ld=now;spHp(R,tg,tg.hp);
+  hurtLog(tg,p,Math.min(dmg,hpNow(tg,now)),now);tg.hp=hpNow(tg,now)-dmg;tg.ld=now;tg.lb=p;spHp(R,tg,tg.hp);
   if(tg.hp<=0){tg.hp=0;tg.al=0;tg.d++;if(tg!==p){p.k++;p.pts=(p.pts|0)+killPts(p);vulture(p,now)}grClear(R,tg);
     send(tg,{t:'hp',hp:0});if(tg!==p)send(p,{t:'hm',head:0,kill:1});
-    bm(R,{t:'die',id:tg.id,by:tg===p?'':p.id});if(tg!==p)klCheck(R);
-    setTimeout(()=>{if(tg.R===R&&R.on&&R.t0===t0&&tg.im){tg.al=1;tg.hp=100;tg.ld=0;spHp(R,tg,100);tg.free=1;tg.am={};tg.fs={};tg.vb=0;tg.cr=0;tg.rlw=0;tg.st=0;tg.hist=[];gearRespawn(R,tg);grReset(tg)}},3000)}
+    const L=tg.dl&&tg.dl[p.id]||{};tg.dl=null;bm(R,{t:'die',id:tg.id,dm:Math.round(L.d||0),hn:L.n||0,by:tg===p?'':p.id,w:p.bot?p.bw:ty==='x'&&p.kw||'boom'});if(tg!==p)klCheck(R);
+    reviveLater(R,tg,t0,p!==tg&&!tg.bot);}
   else{send(tg,{t:'hp',hp:Math.round(tg.hp)});if(tg!==p)send(p,{t:'hm',head:0,kill:0})}}
 // ===== مرحلة ما قبل المباراة (pre): start(pre:1) -> كل جوال يحمّل الخريطة ويرسل rdy -> go {ord,fz,tm} -> تجميد fz ثانية -> live (لكل الجاهزين بنفس اللحظة)
 // R.ph مرحلة الجولة: 0 لا جولة | 1 ننتظر rdy من الكل | 2 بعد go (تجميد) | 3 مباشر (الضرر شغال). p.pr = اللاعب ما وصله live بعد: لا يضرّ ولا يتضرر
@@ -507,7 +520,7 @@ function liveAll(R,fb){const now=Date.now();R.ph=3;R.tl0=now;clearTimeout(R.pt);
   for(const x of R.pl)if(x.im&&(fb||x.rdy))goLive(x,now,t)}
 function endRound(R){if(!R.on)return;R.on=0;clearTm(R);R.ph=0;
   if(R.gg&&!R.ggw){const pm=R.pl.filter(p=>p.pm);if(pm.length){const mx=Math.max(...pm.map(p=>p.lv|0)),top=pm.filter(p=>(p.lv|0)===mx);if(top.length===1&&mx>0)R.ggw=top[0]}}   // انتهى الوقت: الفائز أعلى درجة (لو واحد)
-  if(R.tl0&&Date.now()-R.tl0>=20000)recordRound(R,R.pl.filter(p=>p.pm));   // جولات أقصر من 20ث ما تُحسب (منع زرع الإحصائيات)
+  if(R.tl0&&Date.now()-R.tl0>=20000)!R.pl.some(x=>x.bot)&&recordRound(R,R.pl.filter(p=>p.pm));   // جولات أقصر من 20ث ما تُحسب (منع زرع الإحصائيات)
   const m={t:'end',teams:R.teams,gg:R.gg|0,win:R.ggw?R.ggw.id:'',rows:R.pl.filter(p=>p.pm).map(p=>({id:p.id,n:p.n,t:p.t,k:p.k,d:p.d,pt:p.pts|0,a:p.a|0,gv:p.gv||'',lv:p.lv|0}))};
   picsAll(R);
   (R.sp||[]).forEach(x=>send(x,m));
@@ -515,11 +528,12 @@ function endRound(R){if(!R.on)return;R.on=0;clearTm(R);R.ph=0;
   lobby(R)}
 // لاعب طلع من الجولة (خروج للغرفة أو انقطع): نبلّغ اللي داخل القيم، وإذا ما بقي إلا واحد تنتهي بعد 3 ثواني
 function out(R,p){if(!R.on||!p.im)return;grClear(R,p);p.im=0;p.rd=0;
-  const rem=act(R).length,last=rem<2?1:0;
+  const over=()=>act(R).length<2||(!act(R).some(x=>!x.bot)&&!(R.sp||[]).length),rem=act(R).length,last=over()?1:0;
   bm(R,{t:'left',id:p.id,n:p.n,rem,last});if(R.ph===1)preCheck(R);   // اللي طلع كان آخر واحد ننتظره؟
-  if(last){const t0=R.t0;setTimeout(()=>{if(R.on&&R.t0===t0&&act(R).length<2)endRound(R)},3000)}}
-function leave(p){const R=p.R;if(!R)return;if(p.spec){if(R.ld===p)R.ld=null;R.sp=R.sp.filter(x=>x!==p);p.spec=0;p.R=null;lobby(R);return}if(R.on&&p.pm){if(R.ph===3)addRound(p,false,capK(R,Date.now()));p.pm=0}   // الخروج قبل live ما يُحسب خسارة
+  if(last){const t0=R.t0;setTimeout(()=>{if(R.on&&R.t0===t0&&over())endRound(R)},3000)}}
+function leave(p){const R=p.R;if(!R)return;if(p.spec){if(R.ld===p)R.ld=null;R.sp=R.sp.filter(x=>x!==p);p.spec=0;p.R=null;lobby(R);return}if(R.on&&p.pm){if(R.ph===3&&!R.pl.some(x=>x.bot))addRound(p,false,capK(R,Date.now()));p.pm=0}   // الخروج قبل live ما يُحسب خسارة
   out(R,p);p.R=null;R.pl=R.pl.filter(x=>x!==p);if(R.ld===p)R.ld=null;
+  if(!R.pl.some(x=>!x.bot)&&!(R.sp||[]).length)R.pl=[];   // ما بقي إلا بوتات: تنقفل الغرفة
   if(!R.pl.length&&R.ld&&(R.sp||[]).includes(R.ld)){const L=R.ld;R.sp=R.sp.filter(x=>x!==L);L.spec=0;L.s=pickSlot(R);L.t=L.s<PER?0:1;L.rd=0;L.im=0;L.pm=0;R.pl.push(L)}   // الليدر كان يشاهد وآخر لاعب طلع: يرجع يلعب بدل ما تنقفل الغرفة
   if(!R.pl.length){clearTm(R);clearTimeout(R.lqt);R.on=0;rooms.delete(R.code);(R.sp||[]).forEach(x=>{send(x,{t:'kicked'});x.spec=0;x.R=null});return}
   lobby(R)}
@@ -549,6 +563,7 @@ function handle(p,m){
     if(R)return;if(!joinOK(p.ip,now))return send(p,{t:'err',m:'محاولات كثيرة، انتظر قليلاً'});p.n=cleanN(m.n)||'لاعب';p.a=cleanA(m.a);setG(p,cleanG(m.g));p.sk=cleanS(m.sk);p.pk=cleanPk(m.pk);p.wl=cleanWl(m.wl);p.wlk=null;p.uk=cleanU(m.uid);
     let T,asSpec=0;
     if(m.code){if(codeBlocked(p.ip))return send(p,{t:'err',m:'محاولات كثيرة، انتظر قليلاً'});T=rooms.get(String(m.code));if(!T){codeFail(p.ip);return send(p,{t:'err',m:'الغرفة غير موجودة'})}
+      if(!T.on&&T.pl.length>=MAXP){const i=T.pl.map(x=>!!x.bot).lastIndexOf(true);if(i>=0)T.pl.splice(i,1)}
       if(T.pl.length>=MAXP||T.on){if(m.rj||(T.sp||[]).length>=SPMAX)return send(p,{t:'err',m:'الغرفة ممتلئة أو بدأت اللعب',rj:m.rj?1:0});asSpec=1}}
     else{if(rooms.size>=MAXROOMS)return send(p,{t:'err',m:'السيرفر ممتلئ'});let c;do{c=String(crypto.randomInt(10000,100000))}while(rooms.has(c));
       T={code:c,pl:[],teams:1,gg:0,op:0,kl:0,map:'train',on:0,tm:120,timer:null,t0:0};rooms.set(c,T)}
@@ -583,7 +598,7 @@ function handle(p,m){
   // الليدر يكتم/يفك كتم صوت لاعب أو مشاهد (مو نفسه): السيرفر يوقف صوته، واللاعب يشوف الإشعار من حالة vm بالـlobby
   if(m.t==='vmute'&&LD(R)===p){if(thr(p,'vmute',300,now))return;const tg=R.pl.find(x=>x.id===m.id)||(R.sp||[]).find(x=>x.id===m.id);if(!tg||tg===p)return;tg.vm=m.on?1:0;lobbyNow(R);return}
   // الليدر ينقل القيادة للاعب (مو مشاهد) قبل بداية الجولة: الليدر هو أول واحد بـR.pl
-  if(m.t==='lead'&&LD(R)===p&&!R.on){if(thr(p,'lead',500,now))return;const tg=R.pl.find(x=>x.id===m.id);if(!tg||tg===p)return;R.pl=[tg,...R.pl.filter(x=>x!==tg)];R.ld=tg;p.rd=0;tg.rd=0;lobbyNow(R);return}
+  if(m.t==='lead'&&LD(R)===p&&!R.on){if(thr(p,'lead',500,now))return;const tg=R.pl.find(x=>x.id===m.id);if(!tg||tg===p||tg.bot)return;R.pl=[tg,...R.pl.filter(x=>x!==tg)];R.ld=tg;p.rd=0;tg.rd=0;lobbyNow(R);return}
   if(m.t==='mode'&&!R.on&&LD(R)===p&&!R.gg){R.teams^=1;lobby(R);return}
   if(m.t==='ready'&&!R.on&&LD(R)!==p){if(thr(p,'rd',300,now))return;p.rd=p.rd?0:1;lobby(R);return}
   if(m.t==='cfg'&&!R.on&&LD(R)===p){
@@ -595,15 +610,20 @@ function handle(p,m){
     lobby(R);return}
   // خروج من القيم الشغال إلى الغرفة (يبقى في الغرفة)
   if(m.t==='quit'){if(R.on&&p.im){out(R,p);lobby(R)}return}
+  if(m.t==='bot'&&LD(R)===p&&!R.on){if(!thr(p,'bot',200,now))addBot(R,m.d|0);return}
+  if(m.t==='botgun'&&LD(R)===p&&!R.on){const b=R.pl.find(x=>x.bot&&x.id===m.id);if(b&&(m.w==='rnd'||BOT_GUNS.includes(m.w))){b.bg=m.w;lobby(R)}return}
+  if(m.t==='botteam'&&LD(R)===p&&!R.on){const b=R.pl.find(x=>x.bot&&x.id===m.id);if(b&&R.teams&&!thr(p,'botteam',200,now)){   // انقل البوت للفريق الثاني
+    const r=b.s<PER?1:0;for(let i=r*PER;i<(r+1)*PER;i++)if(!R.pl.some(x=>x.s===i)){b.s=i;b.t=r;lobby(R);break}}return}
+  if(m.t==='botlv'&&LD(R)===p&&!R.on){const b=R.pl.find(x=>x.bot&&x.id===m.id),d=m.d|0;if(b&&BOT_LV[d]){b.bot=d;b.n=`بوت ${b.bi} (${BOT_LV[d].n})`;lobby(R)}return}
   if(m.t==='go'&&LD(R)===p&&!R.on){
     if(m.gg!=null)R.gg=m.gg?1:0;if(R.gg){R.teams=0;R.op=0}
     if(m.op!=null)R.op=m.op&&!R.gg?1:0;
     if(R.pl.length<2)return send(p,{t:'warn',m:p.spec?'تحتاج لاعبين اثنين على الأقل ضد بعض (انت مشاهد)':'تحتاج لاعبين اثنين على الأقل'});
-    const nr=R.pl.filter(x=>x!==p&&!x.rd).map(x=>x.n);if(nr.length)return bcast(R,{t:'nr',n:nr});   // كل ضغطة: الكل يشوف مين مو جاهز
+    const nr=R.pl.filter(x=>x!==p&&!x.bot&&!x.rd).map(x=>x.n);if(nr.length)return bcast(R,{t:'nr',n:nr});   // كل ضغطة: الكل يشوف مين مو جاهز
     if(R.teams&&!(R.pl.some(x=>x.s<PER)&&R.pl.some(x=>x.s>=PER)))return send(p,{t:'warn',m:'لازم يكون لاعب واحد على الأقل بكل فريق'});
     if(validMap(m.map))R.map=m.map;
     R.tm=Math.max(30,Math.min(7200,+m.tm||R.tm||120));R.on=1;R.t0=now;
-    R.pl.forEach(x=>{x.hp=100;x.ld=0;x.al=1;x.k=0;x.d=0;x.pts=0;x.free=1;x.lh=0;x.im=1;x.pm=1;x.rd=0;x.am={};x.fs={};x.vb=0;x.cr=0;x.rlw=0;x.pkl=Object.assign({},x.pk);x.wlk=x.wl?x.wl.slice():null;x.gi=R.gg?{}:grStart(x);x.lv=0;if(R.gg)x.wlk=[GG[0]];x.gl={};x.glt=0;x.st=0;x.hist=[];x.gq=null;x.gu=0;x.gwin=GEAR_START;x.pr=PRE?1:0;x.rdy=0;x.go=0;x.tp=0});   // بيركات الجولة تتجمّد هنا
+    R.pl.forEach(x=>{x.hp=100;x.ld=0;x.al=1;x.k=0;x.d=0;x.pts=0;x.free=1;x.lh=0;x.im=1;x.pm=1;x.rd=0;x.post=null;x.dodge=null;x.pause=0;x.burst=0;x.rcP=0;x.rcY=0;x.am={};x.fs={};x.vb=0;x.cr=0;x.rlw=0;x.pkl=Object.assign({},x.pk);x.wlk=x.wl?x.wl.slice():null;x.gi=R.gg?{}:grStart(x);x.lv=0;if(R.gg)x.wlk=[GG[0]];x.gl={};x.glt=0;x.st=0;x.hist=[];x.gq=null;x.gu=0;x.gwin=GEAR_START;x.pr=PRE&&!x.bot?1:0;x.rdy=x.bot?1:0;x.go=0;x.tp=0});   // بيركات الجولة تتجمّد هنا
     R.ph=PRE?1:3;R.tg=PRE?0:now;R.tl0=PRE?0:now;R.ord=null;
     picsAll(R);bcast(R,{t:'start',map:R.map,tm:R.tm,teams:R.teams,gg:R.gg|0,op:R.op|0,lad:R.gg?GG:undefined,pl:info(R),...(PRE?{pre:1}:{})});
     if(PRE)armPre(R);else R.timer=setTimeout(()=>endRound(R),R.tm*1000);return}
@@ -661,7 +681,8 @@ function handle(p,m){
     if(fix)send(p,{t:'fix',x:+x.toFixed(2),z:+z.toFixed(2)});   // يرجّع الغشاش لمكانه الحقيقي
     sendS(R,{t:'s',id:p.id,x:+x.toFixed(2),z:+z.toFixed(2),y:+y.toFixed(2),yw,pt,st,ts,hp:Math.round(hpNow(p,now))},p);return}
   // أصوات اللاعب (طلقة/قفز/نزول/تعبئة): السيرفر يمرّرها للباقي بمكانه الحقيقي المعروف عنده
-  if(m.t==='cw'){if(typeof m.w!=='string'||!has(WP,m.w)||thr(p,'cw',80,now))return;p.cw=m.w;if(R.sp&&R.sp.length){const j=JSON.stringify({t:'cw',id:p.id,w:m.w});R.sp.forEach(x=>sendRaw(x,j))}return}
+  if(m.t==='skip'){if(p.skip)p.skip();return}
+  if(m.t==='cw'){if(typeof m.w!=='string'||!has(WP,m.w)||thr(p,'cw',80,now))return;p.cw=m.w;bm(R,{t:'cw',id:p.id,w:m.w},p);return}
   if(m.t==='fx'&&p.al){
     if(!FXK.includes(m.k))return;
     if(m.k==='shot'||m.k==='reload'||m.k==='shell'){const w=has(WM,m.w)?m.w:'ar',Wm=WM[w],am=p.am||(p.am={}),sg=!!(WP[w]&&WP[w].pel);
@@ -672,7 +693,7 @@ function handle(p,m){
         const left=am[w]==null?Wm.mag:am[w];
         if(!(p.rlw===w&&now<p.rlt)&&left>0&&(R.gg||R.op||Wm.mag>=9999||((p.fs||(p.fs={}))[w]|0)<shotCap(p,w))){if(!R.op)am[w]=left-1;(p.fs||(p.fs={}))[w]=((p.fs||{})[w]|0)+1;if(sg){p.sb=WP[w].pel;p.sbw=w;p.sbt=now}else p.cr=Math.min(10,(p.cr||0)+1)}}}
     const w=has(WP,m.w)?m.w:'ar',gap=m.k==='shot'?60000/WP[w].rpm*.5:120;
-    p.fxl=p.fxl||{};if(now-(p.fxl[m.k]||0)<gap)return;p.fxl[m.k]=now;
+    p.fxl=p.fxl||{};if(m.k==='shot')p.sht=now;if(now-(p.fxl[m.k]||0)<gap)return;p.fxl[m.k]=now;
     bm(R,{t:'fx',id:p.id,k:m.k,w,x:+p.x.toFixed(2),z:+p.z.toFixed(2),y:+(p.y||0).toFixed(2)},p);return}
   // رمي قنبلة: السيرفر يتأكد من المخزون ومن أن نقطة الرمي قريبة من مكانك، ثم يبلّغ الباقين ليحاكوا الطيران
   if(m.t==='gr'&&p.al&&!R.gg){
@@ -758,7 +779,7 @@ function handle(p,m){
     if(Math.hypot(bx-g.x,bz-g.z)>RK.spd*(el/1000+.3)+3)return;
     {const hl=Math.hypot(g.dx,g.dz);if(hl>.2){const ux=g.dx/hl,uz=g.dz/hl,vx=bx-g.x,vz=bz-g.z,al=vx*ux+vz*uz,pp=Math.abs(vx*uz-vz*ux);if(al<-2||pp>3+.05*Math.max(0,al))return}   // الصاروخ يمشي بخط اتجاه الإطلاق (الجاذبية رأسية بس)
       if(wallBetween(mapData(R.map),[g.x,g.y,g.z],[bx,by,bz]))return}
-    g.done=1;let kc=0;
+    g.done=1;let kc=0;p.kw='rpg';
     bm(R,{t:'rx',id:p.id,rid:m.rid|0,x:+bx.toFixed(2),y:+by.toFixed(2),z:+bz.toFixed(2)},p);
     const ids=Array.isArray(m.hits)?[...new Set(m.hits)].slice(0,8):[];
     for(const id of ids){
@@ -768,6 +789,7 @@ function handle(p,m){
       if(wallBetween(mapData(R.map),[bx,by,bz],[tg.x,bodyY(tg),tg.z]))continue;
       let dmg=0;for(const t of RK.tiers)if(d<=t[0]){dmg=t[1];break}
       if(dmg>0&&nade(R,p,tg,dmg,now,'x'))kc=1}
+    p.kw='';
     if(kc)ggKill(R,p);   // قتلة صاروخ تقدّم السلّم بطور لعبة الأسلحة (كان اللاعب يعلق عند درجة RPG)
     return}
   if(m.t==='hit'&&p.al){
@@ -801,13 +823,238 @@ function handle(p,m){
     p.lh=now;const hd=zn===2?1:0,
       dmg=W.dmg*(W.pel?pn:1)*rangeK(W,dist)*zoneK(W,zn);   // الضرر = ضرر السلاح × (عدد الخرطوش اللي أصابت للشوتقن، m.n) × نقص المسافة × منطقة الجسم
     if(!Number.isFinite(dmg)||dmg<=0)return;
-    tg.hp=hpNow(tg,now)-dmg;tg.ld=now;spHp(R,tg,tg.hp);
+    hurtLog(tg,p,Math.min(dmg,hpNow(tg,now)),now);tg.hp=hpNow(tg,now)-dmg;tg.ld=now;tg.lb=p;spHp(R,tg,tg.hp);
     if(tg.hp<=0){tg.hp=0;tg.al=0;p.k++;p.pts=(p.pts|0)+killPts(p);vulture(p,now);tg.d++;grClear(R,tg);
-      send(tg,{t:'hp',hp:0});send(p,{t:'hm',head:hd,kill:1});bm(R,{t:'die',id:tg.id,by:p.id});ggKill(R,p);klCheck(R);
-      setTimeout(()=>{if(tg.R===R&&R.on&&R.t0===t0&&tg.im){tg.al=1;tg.hp=100;tg.ld=0;spHp(R,tg,100);tg.free=1;tg.am={};tg.fs={};tg.vb=0;tg.cr=0;tg.rlw=0;tg.st=0;tg.hist=[];gearRespawn(R,tg);grReset(tg)}},3000)}
+      send(tg,{t:'hp',hp:0});send(p,{t:'hm',head:hd,kill:1});const L=tg.dl&&tg.dl[p.id]||{};tg.dl=null;bm(R,{t:'die',id:tg.id,by:p.id,w:m.w,dm:Math.round(L.d||0),hn:L.n||0});ggKill(R,p);klCheck(R);
+      reviveLater(R,tg,t0,p!==tg&&!tg.bot);}
     else{send(tg,{t:'hp',hp:Math.round(tg.hp)});send(p,{t:'hm',head:hd,kill:0})}}
 }
 setInterval(()=>wss.clients.forEach(ws=>{if(ws.P)flushS(ws.P)}),33);
+// ===== بوتات الأونلاين: يضيفها الليدر من الغرفة، وحركتها وتصويبها كلها بالسيرفر =====
+const BOT_LV=[null,{n:'سهل',react:900,hit:.16,gap:650,spd:2.1},{n:'متوسط',react:550,hit:.3,gap:400,spd:2.9},{n:'صعب',react:300,hit:.46,gap:260,spd:3.7}];
+const BOT_GUNS=['ak','ar','ak74','r1','r2','smg','m249','snp','m200','mosin','benelli','remington','magnum','varyag','rpg','knife','spear'];
+function addBot(R,d){
+  if(R.pl.length>=MAXP)return;const L=BOT_LV[d];if(!L)return;
+  let i=1;while(R.pl.some(x=>x.bot&&x.bi===i))i++;
+  const s=pickSlot(R);
+  R.pl.push({id:'b'+nid++,bot:d,bi:i,ws:{readyState:0,close(){}},n:`بوت ${i} (${L.n})`,s,t:s<PER?0:1,R,rd:1,im:0,pm:0,pk:{b:'',g:'',r:''},x:0,y:0,z:0,st:0,hp:100,ld:0,al:1,k:0,d:0,a:0});
+  lobby(R)}
+// حدود الماب من نقاط الظهور: البوت ما يطلع برا
+const inMap=(md,x,z)=>{const q=md.bb||(md.bb=[0,1].flatMap(i=>{const v=md.sp.map(p=>p[i]);return[Math.min(...v)-2,Math.max(...v)+2]}));return x>=q[0]&&x<=q[1]&&z>=q[2]&&z<=q[3]};
+const botClear=(md,x,z,nx,nz)=>inMap(md,nx,nz)&&![-.35,0,.35].some(o=>wallBetween(md,[x+o,.5,z],[nx+o,.5,nz])||wallBetween(md,[x,.5,z+o],[nx,.5,nz+o]));
+const BOT_AI=[null,{fov:1.2,flee:25,crowd:9,fight:0},{fov:1.5,flee:45,crowd:3,fight:1},{fov:1.9,flee:60,crowd:2,fight:1}];
+const angTo=(b,o)=>{const a=Math.atan2(-(o.x-b.x),o.z-b.z)-(b.yw||0);return Math.abs(Math.atan2(Math.sin(a),Math.cos(a)))};
+const sees=(md,b,o)=>!wallBetween(md,[b.x,(b.y||0)+(b.st?1:1.5),b.z],[o.x,(o.y||0)+bodyY(o),o.z]);
+// تحليل الماب: شبكة 0.5م للمشي حول الصناديق + تقييم الكفر والتسلق
+const solidAt=(md,x,z)=>md.b.some(B=>{if(B[1]-B[4]>1.5||B[1]+B[4]<.35)return false;const c=Math.cos(B[6]),s=Math.sin(B[6]),dx=x-B[0],dz=z-B[2];return Math.abs(dx*c-dz*s)<B[3]+.4&&Math.abs(dx*s+dz*c)<B[5]+.4});
+function grid(md){if(md.g)return md.g;inMap(md,0,0);const[x0,x1,z0,z1]=md.bb,w=Math.ceil((x1-x0)*2),h=Math.ceil((z1-z0)*2),f=new Uint8Array(w*h);
+  for(let j=0;j<h;j++)for(let i=0;i<w;i++)f[j*w+i]=solidAt(md,x0+i/2+.25,z0+j/2+.25)?0:1;return md.g={x0,z0,w,h,f}}
+// النقطة التالية في الطريق للهدف (يلف حول الحاويات)
+function route(md,b,t,now){
+  if(botClear(md,b.x,b.z,t[0],t[1]))return t;
+  if(b.wp&&now<b.wpT&&Math.hypot(b.wp[0]-b.x,b.wp[1]-b.z)>.3)return b.wp;
+  const G=grid(md),{x0,z0,w,h,f}=G,id=(x,z)=>Math.max(0,Math.min(h-1,(z-z0)*2|0))*w+Math.max(0,Math.min(w-1,(x-x0)*2|0));
+  const s=id(b.x,b.z),g=id(t[0],t[1]),pr=new Int32Array(w*h).fill(-1),q=[g];pr[g]=g;
+  for(let k=0;k<q.length&&pr[s]<0;k++){const c=q[k],ci=c%w,cj=c/w|0;
+    for(const[di,dj]of[[1,0],[-1,0],[0,1],[0,-1],[1,1],[1,-1],[-1,1],[-1,-1]]){const i=ci+di,j=cj+dj,n=j*w+i;
+      if(i<0||j<0||i>=w||j>=h||pr[n]>=0||!(f[n]||n===s)||di&&dj&&(!f[cj*w+i]||!f[j*w+ci]))continue;pr[n]=c;q.push(n)}}
+  if(pr[s]<0)return null;
+  let c=s,wp=null;for(let k=0;k<12&&c!==g;k++){c=pr[c];const p=[x0+(c%w)/2+.25,z0+(c/w|0)/2+.25];if(!wp||botClear(md,b.x,b.z,p[0],p[1]))wp=p;else break}
+  b.wp=wp;b.wpT=now+500;return wp}
+const hid=(md,t,x,y,z)=>wallBetween(md,[t.x,(t.y||0)+1.5,t.z],[x,y,z]);
+// كفر كويس: يغطي الرأس (أو الجسم وهو جالس)، قريب، له جنب يطل منه، وما عليه بوت ثاني
+function findCover(md,b,threats,mates){
+  const c=[];
+  for(const B of md.b){if(B[1]+B[4]<.9||B[1]-B[4]>.5||Math.hypot(B[0]-b.x,B[2]-b.z)>16)continue;
+    const co=Math.cos(B[6]),s=Math.sin(B[6]);
+    for(const[lx,lz]of[[B[3]+.6,0],[-B[3]-.6,0],[0,B[5]+.6],[0,-B[5]-.6]]){const x=B[0]+lx*co+lz*s,z=B[2]-lx*s+lz*co;
+      if(!inMap(md,x,z)||solidAt(md,x,z))continue;
+      let sc=Math.hypot(x-b.x,z-b.z);for(const t of threats)sc+=Math.max(0,8-Math.hypot(t.x-x,t.z-z))*4;
+      if(mates.some(m=>Math.hypot(m.x-x,m.z-z)<2.5))sc+=6;
+      c.push({x,z,sc,edge:Math.max(B[3],B[5])+.6})}}
+  let best=null;
+  for(const p of c.sort((a,d)=>a.sc-d.sc).slice(0,14)){
+    let sc=p.sc,low=0;
+    for(const t of threats){if(!hid(md,t,p.x,1,p.z))sc+=100;else if(!hid(md,t,p.x,1.6,p.z))low=1}
+    const t=threats[0],d=Math.hypot(t.x-p.x,t.z-p.z)||1,ux=-(t.z-p.z)/d,uz=(t.x-p.x)/d;
+    const E=p.edge,k=[1.1,-1.1,2,-2,E,-E,E+.9,-E-.9].find(k=>botClear(md,p.x,p.z,p.x+ux*k,p.z+uz*k)&&!hid(md,t,p.x+ux*k,1.5,p.z+uz*k));
+    sc+=(k===undefined?6:0)+(low?3:0);
+    if(!best||sc<best.sc)best={x:p.x,z:p.z,sc,low,peek:k===undefined?null:[p.x+ux*k,p.z+uz*k]}}
+  return best}
+// يتسلق بس لو من فوق يشوف مكان الخصم ومن تحت ما يشوفه
+function findClimb(md,b,t){
+  if(!hid(md,t,b.x,1.5,b.z))return null;
+  for(const B of md.b){const top=B[1]+B[4],d=Math.hypot(B[0]-b.x,B[2]-b.z);
+    if(top<.9||top>1.7||B[1]-B[4]>.3||d>6||d<.1||hid(md,t,B[0],top+1.5,B[2]))continue;
+    if(wallBetween(md,[B[0],top+.2,B[2]],[B[0],top+1.8,B[2]]))continue;
+    const r=Math.max(B[3],B[5])+.6,x=B[0]+(b.x-B[0])/d*r,z=B[2]+(b.z-B[2])/d*r;
+    if(!solidAt(md,x,z))return{x,z,bx:B[0],bz:B[2],top,t0:0}}
+  return null}
+const climbDown=b=>{if(b.cl&&b.cl.t0){b.x=b.cl.x;b.z=b.cl.z}b.cl=null;b.y=0};
+// المكان المتوقع يطلع منه الخصم: أول نقطة على طريقه (من آخر مكان معروف) تنشاف من مكان الكمين
+function cornerOf(md,from,spot){const w={x:from.x,z:from.z};
+  for(let i=0;i<10;i++){if(!wallBetween(md,[spot[0],1.5,spot[1]],[w.x,1.5,w.z]))break;const n=route(md,w,spot,0);if(!n)break;
+    const d=Math.hypot(n[0]-w.x,n[1]-w.z);if(d<.1)break;const k=Math.min(1,.8/d);w.x+=(n[0]-w.x)*k;w.z+=(n[1]-w.z)*k;w.wp=null}
+  return[w.x,w.z]}
+// بعد ما ينضرب: يهجم أو ينسحب ويكمن، حسب دمه ودم خصمه (لو يشوفه) وطلقاته وأصحابه ومستواه
+function decide(R,b,md,now,hp,w){
+  const o=b.lb,m=b.mem.get(o.id),d=Math.hypot(o.x-b.x,o.z-b.z);
+  let s=hp/100+[0,-.15,0,.15][b.bot];if(m&&m.vis&&hpNow(o,now)<50)s+=.3;if(m&&m.vis&&d<8)s+=.2;if(b.am<WM[w].mag*.3)s-=.4;
+  s+=.15*R.pl.filter(q=>q!==b&&q.al&&R.teams&&q.t===b.t&&Math.hypot(q.x-b.x,q.z-b.z)<10).length;
+  const G=WP[w];if(G.pel)s+=.25;if(!G.pel&&!G.rocket&&!G.melee&&G.rpm<=60)s-=.3;
+  s+={sg:.25,smg:.25,rpg:-.3,lmg:-.1}[botStyle(w,G)]||0;
+  b.decT=now+3000;
+  if(s>.95){b.push=now+3000;b.amb=null;return}
+  // ما يعرف مكانك بالضبط لو ما شافك: يقدّره تقريباً
+  const t=m?{x:m.x,z:m.z}:{x:o.x+Math.random()*12-6,z:o.z+Math.random()*12-6};
+  const C=findCover(md,b,[t],R.pl.filter(q=>q.bot&&q!==b&&q.al));
+  if(C)b.amb={C,look:cornerOf(md,t,[C.x,C.z]),until:now+9000}}
+// صاروخ البوت: نفس سرعة وانفجار صاروخ اللاعب، وتقدر تهرب منه
+function botRocket(R,b,tg,md,L,now){
+  const o=[b.x,(b.y||0)+1.35,b.z],miss=(1-L.hit)*2,a=[tg.x+(Math.random()*2-1)*miss,(tg.y||0)+.3,tg.z+(Math.random()*2-1)*miss];
+  const v=[a[0]-o[0],a[1]-o[1],a[2]-o[2]],len=Math.hypot(...v)||1,dir=v.map(q=>q/len);
+  let at=a;for(let s=1;s<len;s+=.5){const q=o.map((c,i)=>c+dir[i]*s);if(wallBetween(md,o,q)){at=o.map((c,i)=>c+dir[i]*(s-.5));break}}
+  const d=Math.hypot(at[0]-o[0],at[1]-o[1],at[2]-o[2]),t=d<32?(-22+Math.sqrt(484+90*d))/45:.8+(d-32)/58;
+  const rid=b.rid=(b.rid||0)+1,t0=R.t0,r=q=>+q.toFixed(3);
+  bm(R,{t:'rk',id:b.id,rid,x:r(o[0]),y:r(o[1]),z:r(o[2]),dx:r(dir[0]),dy:r(dir[1]),dz:r(dir[2])});
+  setTimeout(()=>{if(!R.on||R.t0!==t0)return;const nw=Date.now();bm(R,{t:'rx',id:b.id,rid,x:r(at[0]),y:r(at[1]),z:r(at[2])});
+    b.bw='rpg';let kc=0;
+    for(const p of R.pl){if(p===b||!p.im||!p.al||p.pr||(R.teams&&p.t===b.t))continue;
+      const h=Math.hypot(p.x-at[0],p.z-at[2],bodyY(p)-at[1]);let dmg=0;for(const k of RK.tiers)if(h<=k[0]){dmg=k[1];break}
+      if(dmg&&!wallBetween(md,at,[p.x,bodyY(p),p.z])&&nade(R,b,p,dmg*(p.bot?1:BOT_DMG),nw,'x'))kc=1}
+    if(kc)ggKill(R,b)},t*1000)}
+const BOT_RC={ak:[6.8,2.8],ar:[4.2,1.4],smg:[2.8,2.2],snp:[20.0,0.0],r1:[3.8,2.4],r2:[7.4,3.1],ak74:[5.0,2.0],m200:[24.0,0.0],mosin:[14.0,0.0],m249:[3.4,1.9],benelli:[10.0,1.5],remington:[15.0,2.0],magnum:[14.0,1.2],varyag:[5.2,1.0],rpg:[46.0,3.0]};   // [up, sd] من FEEL في weapons.gd
+// ارتداد البوت مثل اللاعب، ويسحب السلاح ضده بعد أول طلقتين (الأصعب يتحكم أحسن). يرجع معامل الدقة حسب البعد
+function botRecoil(b,w,d,t){const g=BOT_RC[w];if(!g)return 1;
+  const k=Math.exp(-Math.max(0,t-(b.rcT||0)-120)*.009);let p=(b.rcP||0)*k,y=(b.rcY||0)*k,n=k<.5?0:b.rcN||0;
+  const r=.35/Math.max(d,3),acc=r/(r+.6*Math.hypot(p,y));
+  const up=g[0]/1000*(1+Math.min(n,10)*.05),sd=Math.sin(n*.45+1)*(.6+Math.min(n,12)*.08)*1.6*g[1]/1000,c=n<2?0:[0,.35,.6,.8][b.bot]*(.7+Math.random()*.6);
+  b.rcP=p+up*(1-c);b.rcY=y+sd*(1-c*.7);b.rcN=n+1;b.rcT=t;return acc}
+const BOT_FEEL={ak:[0.95,0.30],ar:[1.0,0.24],smg:[1.08,0.16],snp:[0.86,0.44],r1:[1.05,0.20],r2:[0.92,0.34],ak74:[0.97,0.27],m200:[0.80,0.56],mosin:[0.90,0.40],m249:[0.82,0.46],benelli:[0.95,0.28],remington:[0.9,0.36],magnum:[1.04,0.18],varyag:[1.06,0.14],rpg:[0.78,0.34],knife:[1.12,0.2],spear:[1.04,0.2]};   // [mv, ads] من FEEL في weapons.gd
+const BOT_DMG=1;
+const botStyle=(w,W)=>W.melee?'':W.rocket?'rpg':W.pel?'sg':W.rpm<=60?'sn':w==='smg'?'smg':w==='m249'?'lmg':'';   // same as BOT_DMG_MUL in bots.gd
+function botTick(R,b,md,now){
+  const L=BOT_LV[b.bot],A=BOT_AI[b.bot],foes=R.pl.filter(o=>o!==b&&o.im&&o.al&&!o.pr&&!(R.teams&&o.t===b.t));
+  if(b.rt!==R.t0||b.free){   // بداية الجولة أو رجع بعد الموت: أبعد نقطة ظهور عن الخصوم، وينسى كل شي
+    const far=q=>Math.min(999,...foes.map(o=>Math.hypot(o.x-q[0],o.z-q[1])))+Math.random()*6;
+    const q=md.sp.map(q=>[far(q),q]).sort((a,c)=>c[0]-a[0])[0][1];
+    b.rt=R.t0;b.free=0;b.side=false;b.rw=b.bg==='rnd'?BOT_GUNS[Math.random()*BOT_GUNS.length|0]:b.bg||'ak';b.x=q[0];b.z=q[1];b.y=0;b.st=0;b.yw=0;b.hist=[];b.goal=null;b.cover=null;b.coverT=0;b.cl=null;b.clT=0;b.wp=null;b.amb=null;b.push=0;b.decT=0;b.seenLd=b.ld;b.mem=new Map();b.tid=null;b.w=null;b.lb=null;b.rlEnd=0}
+  if(R.ph===3&&b.al){
+    let w=R.gg?GG[Math.min(b.lv|0,GG.length-1)]:b.rw||'ak',W=WP[w],hp=hpNow(b,now);
+    // بوت الآر بي جي: خصم قريب يشوفه = يسحب مسدس، ولما يبعد يرجع للقاذف
+    if(w==='rpg'&&!R.gg){const near=R.pl.some(q=>q!==b&&q.al&&q.im&&!(R.teams&&q.t===b.t)&&Math.hypot(q.x-b.x,q.z-b.z)<(b.side?11:8)&&!wallBetween(md,[b.x,1.5,b.z],[q.x,bodyY(q),q.z]));
+      if(near!==!!b.side){b.side=near;const am=b.am,rl=b.rlEnd;b.am=near?WM.varyag.mag:b.am2;b.rlEnd=near?0:b.rl2;if(near){b.am2=am;b.rl2=rl}b.sht=now+500-60000/WP[near?'varyag':'rpg'].rpm}
+      if(near){w='varyag';W=WP[w]}}
+    if(b.cwW!==w||now>(b.cwT||0)){b.cwW=w;b.cwT=now+3000;bm(R,{t:'cw',id:b.id,w},b)}   // عشان يطلع سلاح البوت بيده عند اللاعبين
+    if(b.w!==w){b.w=w;b.am=WM[w].mag;b.rlEnd=0}
+    if(b.rlEnd&&now>=b.rlEnd){b.am=WM[w].mag;b.rlEnd=0}
+    // الإدراك: يشوف اللي قدامه، ويحس باللي قريب أو يطلق أو ضربه، ويتذكر آخر مكان 4 ثواني
+    for(const o of foes){const d=Math.hypot(o.x-b.x,o.z-b.z),hit=b.lb===o&&now-b.ld<3000,loud=now-(o.sht||0)<1200;
+      let m=b.mem.get(o.id);const known=m&&now-m.t<1500;
+      if((angTo(b,o)<A.fov||d<4||hit||loud||known)&&sees(md,b,o)){
+        if(!m||now-m.t>600)b.mem.set(o.id,m={since:now});
+        Object.assign(m,{o,x:o.x,z:o.z,t:now,d,vis:1,hit,loud})}
+      else if(m)m.vis=0}
+    for(const[id,m]of b.mem)if(now-m.t>4000||!m.o.al||!foes.includes(m.o))b.mem.delete(id);
+    if(R.teams)for(const q of R.pl){   // نداء الفريق: زميل شاف خصم، أو انقتل، فيعرف القريبين المكان التقريبي
+      if(q===b||!q.bot||q.t!==b.t||Math.hypot(q.x-b.x,q.z-b.z)>35)continue;
+      const tell=(o,x,z,e)=>{if(o&&foes.includes(o)&&!b.mem.has(o.id))b.mem.set(o.id,{o,x:x+(Math.random()*2-1)*e,z:z+(Math.random()*2-1)*e,t:now,since:now,d:Math.hypot(x-b.x,z-b.z),vis:0})};
+      if(!q.al){if(now-q.ld<1500&&q.lb)tell(q.lb,q.lb.x,q.lb.z,7)}
+      else if(q.mem)for(const m of q.mem.values())if(m.vis)tell(m.o,m.x,m.z,4)}
+    const known=[...b.mem.values()],vis=known.filter(m=>m.vis);
+    // اختيار الهدف: الأقرب، ثم اللي يضربني، ثم الأضعف. ما يغيّر هدفه إلا لو فيه أولى منه بوضوح
+    const score=m=>m.d-(m.hit?14:0)-(m.loud?3:0)-(100-hpNow(m.o,now))*.1-(m.o.id===b.tid?6:0);
+    const tm=vis.sort((a,c)=>score(a)-score(c))[0],tg=tm&&tm.o,td=tm&&tm.d;
+    if(tg&&tg.id!==b.tid){b.tid=tg.id;b.lock=now}
+    // التخبي: دم قليل، أو يعبّي، أو أكثر من خصم عليه
+    if(!b.hiding&&(b.rlEnd||hp<A.flee||(vis.length>=A.crowd&&hp<85)))b.hiding=1;
+    else if(b.hiding&&!b.rlEnd&&hp>=Math.min(90,A.flee+30)&&vis.length<A.crowd){b.hiding=0;b.cover=null;b.coverT=0}
+    if(b.ld&&b.ld!==b.seenLd&&b.lb&&now-b.ld<500){b.seenLd=b.ld;if(now>(b.decT||0)&&!W.melee){climbDown(b);decide(R,b,md,now,hp,w)}}
+    if(b.amb&&now>b.amb.until)b.amb=null;
+    if(now<(b.push||0)||now<(b.calm||0)&&!vis.length)b.hiding=0;
+    let goal=null,speed=L.spd*(BOT_FEEL[w]||[1])[0];
+    if(b.amb){const{C,look}=b.amb;climbDown(b);b.peeking=false;
+      if(Math.hypot(C.x-b.x,C.z-b.z)>.3){goal=[C.x,C.z];b.st=0}
+      else{b.st=C.low&&(b.rlEnd||!vis.length&&now%3000<1400)?1:0;if(!vis.length)b.yw=Math.atan2(-(look[0]-b.x),look[1]-b.z)}}
+    else if(b.hiding&&known.length){
+      climbDown(b);
+      if(now>b.coverT){b.cover=findCover(md,b,known,R.pl.filter(o=>o.bot&&o!==b&&o.al));b.coverT=now+3600;b.cyc=now}
+      const C=b.cover;
+      if(C){const peek=b.peeking=!!(C.peek&&!b.rlEnd&&hp>=A.flee&&(now-b.cyc)%3600>1800),to=peek?C.peek:[C.x,C.z];
+        if(Math.hypot(to[0]-b.x,to[1]-b.z)>.3){goal=to;b.st=0}else b.st=!peek&&C.low?1:0}}
+    else{b.st=0;b.cover=null;b.peeking=false;
+      const last0=known[0];
+      if(!b.cl&&A.fight&&!vis.length&&last0&&hp>60&&now>(b.clT||0)){b.clT=now+2000;b.cl=findClimb(md,b,last0);if(b.cl)b.cl.born=now}
+      if(b.cl&&(W.melee||!b.cl.t0&&now-b.cl.born>4000||b.cl.t0&&b.lb&&now-b.ld<300))climbDown(b);
+      if(b.cl){const K=b.cl;
+        if(!K.t0){if(Math.hypot(K.x-b.x,K.z-b.z)>.4)goal=[K.x,K.z];else K.t0=now}
+        else{const e=now-K.t0,up=Math.max(0,Math.min(1,e/600,(5000-e)/500));b.x=K.x+(K.bx-K.x)*up;b.z=K.z+(K.bz-K.z)*up;b.y=K.top*Math.min(1,up*1.6);
+          if(e>=5000){climbDown(b);b.clT=now+10000}}}
+      else
+      if(tg&&!W.melee&&td<(W.rpm<=60&&!W.pel&&!W.rocket?60:W.pel?22:24)&&!(now<b.push&&td>5)){   // اشتباك: يتحرك يمين ويسار (متوسط وصعب)
+        const sniper=!W.pel&&!W.rocket&&W.rpm<=60;
+        if(sniper&&td<9&&A.fight){goal=[b.x+(b.x-tg.x)/(td||1)*3,b.z+(b.z-tg.z)/(td||1)*3];if(!botClear(md,b.x,b.z,goal[0],goal[1]))goal=null}
+        else if(sniper){}   // القناص من بعيد يثبت ويصوّب
+else if(W.pel&&td>4&&A.fight){const k=(Math.sin(now/600+b.x)>0?2.5:-2.5)/td;goal=[tg.x-(tg.z-b.z)*k,tg.z+(tg.x-b.x)*k];if(!botClear(md,b.x,b.z,goal[0],goal[1]))goal=[tg.x,tg.z]}   // الشوزن يقرب متعرج
+        else if(A.fight){if(!b.goal||now>b.goalT){const k=(Math.random()<.5?-2:2)/(td||1);b.goal=[b.x-(tg.z-b.z)*k,b.z+(tg.x-b.x)*k];b.goalT=now+800}
+          goal=b.goal;speed*=.7}}
+      else{
+        if(!b.goal||now>b.goalT){   // يطارد آخر مكان شاف فيه خصم، وإلا يتمشى نحو أقرب واحد
+          const last=known.sort((a,c)=>a.d-c.d)[0]||foes.map(o=>({x:o.x,z:o.z,d:Math.hypot(o.x-b.x,o.z-b.z)})).sort((a,c)=>a.d-c.d)[0];
+          let g=last&&!solidAt(md,last.x,last.z)&&Math.hypot(last.x-b.x,last.z-b.z)>1?[last.x,last.z]:null;
+          for(let k=0;!g&&k<8;k++){const a=Math.random()*6.283,r=2+Math.random()*9,x=b.x+Math.cos(a)*r,z=b.z+Math.sin(a)*r;if(botClear(md,b.x,b.z,x,z))g=[x,z]}
+          b.goal=g;b.goalT=now+2000}
+        goal=b.goal}}
+    const cls=botStyle(w,W),le=known[0];   // أسلوب اللعب حسب السلاح
+    if(cls&&!vis.length&&le&&!b.cl&&!b.amb){
+      if(cls==='sg'||cls==='smg'){b.hiding=0;goal=[le.x,le.z]}   // يهجم على مكانك
+      else{if(!b.post||now>b.postT){const[lo,hi]={sn:[14,30],lmg:[8,20],rpg:[10,22]}[cls],far=q=>Math.hypot(q[0]-b.x,q[1]-b.z);
+          b.post=md.sp.filter(q=>{const d=Math.hypot(q[0]-le.x,q[1]-le.z);return d>=lo&&d<=hi&&botClear(md,q[0],q[1],le.x,le.z)}).sort((p,q)=>far(p)-far(q))[0]||[b.x,b.z];b.postT=now+6000+Math.random()*4000}
+        b.hiding=0;if(Math.hypot(b.post[0]-b.x,b.post[1]-b.z)>1)goal=b.post;else{goal=null;b.yw=Math.atan2(-(le.x-b.x),le.z-b.z)}}}   // يثبت ويراقب
+    if((cls==='sg'||cls==='smg')&&tg&&!b.cl&&hp>30&&td>(cls==='sg'?4:9)){b.hiding=0;b.amb=null;const k=(Math.sin(now/600+b.x)>0?1.5:-1.5)/td;   // يقرب متعرج ولا يتخبى
+      const g=[tg.x-(tg.z-b.z)*k,tg.z+(tg.x-b.x)*k];goal=botClear(md,b.x,b.z,g[0],g[1])?g:[tg.x,tg.z]}
+    if(cls==='rpg'&&tg&&(b.rlEnd||R.gg&&td<9)){const g=[b.x+(b.x-tg.x)/(td||1)*3,b.z+(b.z-tg.z)/(td||1)*3];if(botClear(md,b.x,b.z,g[0],g[1]))goal=g}
+    if(W.melee){   // السكين والرمح: إذا رميت عليه وهو جاي، يروح لساتر قريب ثم يرجع
+      if(tg&&td>3.5&&(now-(b.ld||0)<600||now-(tg.sht||0)<400)&&!(b.dodge&&now<b.dodge.t)){
+        const far=q=>Math.hypot(q[0]-tg.x,q[1]-tg.z),hid=md.sp.filter(q=>Math.hypot(q[0]-b.x,q[1]-b.z)<12&&!botClear(md,q[0],q[1],tg.x,tg.z)).sort((p,q)=>far(p)-far(q))[0];
+        const s=Math.random()<.5?-4:4,side=[b.x-(tg.z-b.z)/td*s,b.z+(tg.x-b.x)/td*s];
+        b.dodge={p:hid||(botClear(md,b.x,b.z,side[0],side[1])?side:null),t:now+1500}}
+      if(b.dodge&&now<b.dodge.t&&b.dodge.p&&!(tg&&td<=3.5))goal=b.dodge.p}
+    const lk=!vis.length&&(!cls||cls==='smg'||cls==='sg')&&!b.hiding&&!b.amb&&!b.cl&&known[0],sneak=lk&&!W.melee&&Math.hypot(lk.x-b.x,lk.z-b.z)<12;if(sneak)speed*=.6;
+    if(goal){goal=route(md,b,goal,now);if(!goal){b.goal=null;b.cover=null}}
+    if(goal){const dx=goal[0]-b.x,dz=goal[1]-b.z,d=Math.hypot(dx,dz),n=Math.min(d,speed*.066),x=b.x+dx/(d||1)*n,z=b.z+dz/(d||1)*n;
+      if(!botClear(md,b.x,b.z,x,z)){b.goal=null;b.cover=null;b.wp=null}else{b.x=x;b.z=z;b.yw=Math.atan2(-dx,dz);if(d<.4)b.goal=null}}
+    const face=tm||(!b.amb&&b.hiding&&known[0])||(sneak&&lk);if(face)b.yw=Math.atan2(-(face.x-b.x),face.z-b.z);
+    if(W.melee){b.hiding=0;b.amb=null}
+    const rel=()=>{if(!W.melee&&!b.rlEnd){b.rlEnd=now+(W.rl||(W.st||.5)*WM[w].mag||2)*1000;bm(R,{t:'fx',id:b.id,k:'reload',w,x:+b.x.toFixed(2),z:+b.z.toFixed(2),y:0})}};
+    if(!vis.length&&b.am<WM[w].mag*.4)rel();
+    // الإطلاق: لازم يشوفه، وتمر ردة الفعل، وعنده طلقات. الصعب يطلق وهو ينسحب، السهل لا
+    if(tg&&!b.rlEnd&&(!b.hiding||A.fight||b.peeking||b.amb)&&now-Math.max(tm.since,b.lock)>=L.react&&now-(b.sht||0)>=60000/W.rpm&&(w!=='rpg'||td>(R.gg?5:8))&&(!W.melee||td<=W.reach+.5)&&now>=(b.pause||0)&&(!W.pel||td<14)&&(W.pel||W.rocket||W.melee||W.rpm>60||now-Math.max(tm.since,b.lock)>=L.react+(BOT_FEEL[w]||[1,.2])[1]*1000)){
+      const iv=60000/W.rpm;let shots=0;b.sht=Math.max(b.sht||0,now-iv-66);
+      while(now-b.sht>=iv&&b.am>0&&tg.al&&shots++<3){b.sht+=iv;b.am--;
+      if(w==='rpg'){botRocket(R,b,tg,md,L,now);continue}
+      bm(R,{t:'fx',id:b.id,k:'shot',w,x:+b.x.toFixed(2),z:+b.z.toFixed(2),y:0});
+      const pc=W.melee?1:L.hit*(!W.pel&&!W.rocket&&W.rpm<=60?(td<8?.6:1.3):Math.min(1.4,.3+12/Math.max(td,6)))*(goal?.75:1)*botRecoil(b,w,td,b.sht);
+      let n=0;for(let k=0;k<(W.pel||1);k++)if(Math.random()<pc)n++;
+      if(n){b.bw=w;const dmg=W.dmg*n*rangeK(W,td)*zoneK(W,(r=>r>.95?2:r>.85?4:r>.7?3:1)(Math.random()))*(tg.bot?1:BOT_DMG);
+        if(Number.isFinite(dmg)&&nade(R,b,tg,dmg,now))ggKill(R,b)}
+      if(W.rpm>=400&&!W.melee){if(!(b.burst>0))b.burst=5+(Math.random()*5|0);   // دفعات 5-9، وبالقريب رش متواصل (من تدريب 1000 جولة مع الارتداد)
+        if(--b.burst===0&&td>=16){b.pause=now+(250+Math.random()*250+L.react*.3)*.5;break}}}
+      if(b.am<=0)rel()}
+  }else b.hiding=0;
+  {const moved=Math.hypot(b.x-(b.ox??b.x),b.z-(b.oz??b.z));b.ox=b.x;b.oz=b.z;
+    b.idle=moved<.02&&![...b.mem.values()].some(m=>m.vis)&&!(b.cl&&b.cl.t0)?(b.idle||0)+1:0;
+    if(b.idle===15){b.goal=null;b.wp=null;b.cover=null;b.coverT=0}
+    if(b.idle>40&&!b.amb){const q=md.sp[Math.random()*md.sp.length|0];b.goal=[q[0],q[1]];b.goalT=now+6000;b.hiding=0;b.calm=now+4000;b.idle=0}
+    if(b.idle>5){const open=a=>!wallBetween(md,[b.x,1.2,b.z],[b.x-Math.sin(a)*2.5,1.2,b.z+Math.cos(a)*2.5]);
+      if(!open(b.yw))for(const d of[.8,-.8,1.6,-1.6,2.4,-2.4,3.14])if(open(b.yw+d)){b.yw+=d;break}}}
+  const hs=b.hist||(b.hist=[]);hs.push({t:now,x:b.x,z:b.z,st:b.st});while(hs.length>2&&now-hs[0].t>1200)hs.shift();
+  b.ls=now;
+  sendS(R,{t:'s',id:b.id,x:+b.x.toFixed(2),z:+b.z.toFixed(2),y:+(b.y||0).toFixed(2),yw:b.yw||0,pt:0,st:b.st,ts:now-R.t0,hp:b.al?Math.round(hpNow(b,now)):0})}
+setInterval(()=>{const now=Date.now();for(const R of rooms.values()){if(!R.on||R.ph<2)continue;
+  const md=mapData(R.map);if(!md||!md.sp.length)continue;
+  for(const b of R.pl)if(b.bot&&b.im&&R.on)try{botTick(R,b,md,now)}catch(e){console.error('bot',e&&e.stack||e)}}},66).unref();
+
 wss.on('connection',(ws,req)=>{
   const ip=clientIp(req);if(!allowConn(ws,req,ip))return;
   let p={id:'p'+nid++,ws,pk:{b:'',g:'',r:''},n:'لاعب',t:0,x:0,z:-300,hp:100,ld:0,al:1,k:0,d:0,lh:0,ls:Date.now(),free:1,R:null,mc:0,rd:0,im:0,pm:0};
@@ -840,6 +1087,6 @@ wss.on('connection',(ws,req)=>{
 });
 setInterval(()=>{wss.clients.forEach(ws=>{if(ws.P)ws.P.mc=0});for(const R of rooms.values())R.pl.forEach(p=>p.mc=0)},1000);   // يصفّر كل الاتصالات (كان بس اللي داخل غرفة فيتعطل من خرج منها)
 setInterval(()=>wss.clients.forEach(ws=>{if(ws.dead){return ws.terminate()}ws.dead=1;ws.once('pong',()=>{ws.dead=0});try{ws.ping()}catch(e){}}),30000);
-setInterval(()=>{const n=Date.now();for(const R of[...rooms.values()])if(!R.on)for(const p of[...R.pl])if(n-(p.act||0)>IDLE_MS){send(p,{t:'kicked'});leave(p);try{p.ws.close()}catch(e){}}},30000).unref();   // لاعب خامل بالغرفة يُطرد (كان يحجز الغرفة للأبد)
+setInterval(()=>{const n=Date.now();for(const R of[...rooms.values()])if(!R.on)for(const p of[...R.pl])if(!p.bot&&n-(p.act||0)>IDLE_MS){send(p,{t:'kicked'});leave(p);try{p.ws.close()}catch(e){}}},30000).unref();   // لاعب خامل بالغرفة يُطرد (كان يحجز الغرفة للأبد)
 srv.on('error',e=>{console.error('server error',e&&e.message||e);process.exit(1)});   // المنفذ مشغول وغيره: لا نبقى عملية ميتة
 srv.listen(process.env.PORT||3000,'0.0.0.0',()=>console.log('up'));

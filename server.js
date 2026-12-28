@@ -851,7 +851,7 @@ function addBot(R,d){
 // حدود الماب من نقاط الظهور: البوت ما يطلع برا
 const inMap=(md,x,z)=>{const q=md.bb||(md.bb=[0,1].flatMap(i=>{const v=md.sp.map(p=>p[i]);return[Math.min(...v)-2,Math.max(...v)+2]}));return x>=q[0]&&x<=q[1]&&z>=q[2]&&z<=q[3]};
 const botClear=(md,x,z,nx,nz)=>inMap(md,nx,nz)&&![-.35,0,.35].some(o=>wallBetween(md,[x+o,.5,z],[nx+o,.5,nz])||wallBetween(md,[x,.5,z+o],[nx,.5,nz+o]));
-const BOT_AI=[null,{fov:1.2,flee:25,crowd:9,fight:0},{fov:1.5,flee:45,crowd:3,fight:1},{fov:1.9,flee:60,crowd:2,fight:1}];
+const BOT_AI=[null,{fov:1.2,flee:25,crowd:9,fight:0},{fov:1.5,flee:30,crowd:3,fight:1},{fov:1.9,flee:40,crowd:3,fight:1}];
 const angTo=(b,o)=>{const a=Math.atan2(-(o.x-b.x),o.z-b.z)-(b.yw||0);return Math.abs(Math.atan2(Math.sin(a),Math.cos(a)))};
 // 0 ما يشوفه | 1 يشوف جسمه | 2 يشوف رأسه بس (ورا ساتر)
 const sees=(md,b,o)=>{const e=[b.x,(b.y||0)+(b.st?1:1.5),b.z],y=o.y||0,s=o.st|0,at=h=>!wallBetween(md,e,[o.x,y+h,o.z]);
@@ -885,7 +885,7 @@ function findCover(md,b,threats,mates){
       c.push({x,z,sc,edge:Math.max(B[3],B[5])+.6})}}
   let best=null;
   const main=threats[0];if(!main)return null;   // لازم الساتر يكون بينه وبين اللي يطلق عليه
-  for(const p of c.filter(p=>hid(md,main,p.x,1,p.z)&&hid(md,main,p.x,.65,p.z)).sort((a,d)=>a.sc-d.sc).slice(0,14)){
+  for(const p of c.filter(p=>{const d=Math.hypot(main.x-p.x,main.z-p.z)||1,sx=-(main.z-p.z)/d*.35,sz=(main.x-p.x)/d*.35;return[-1,0,1].every(k=>hid(md,main,p.x+sx*k,1,p.z+sz*k))&&hid(md,main,p.x,.65,p.z)}).sort((a,d)=>a.sc-d.sc).slice(0,14)){
     let sc=p.sc,low=0;
     for(const t of threats){if(!hid(md,t,p.x,1,p.z))sc+=100;else if(!hid(md,t,p.x,1.6,p.z))low=1}
     const t=threats[0],d=Math.hypot(t.x-p.x,t.z-p.z)||1,ux=-(t.z-p.z)/d,uz=(t.x-p.x)/d;
@@ -916,7 +916,7 @@ function decide(R,b,md,now,hp,w){
   const G=WP[w];if(G.pel)s+=.25;if(!G.pel&&!G.rocket&&!G.melee&&G.rpm<=60)s-=.3;
   s+={sg:.25,smg:.25,rpg:-.3,lmg:-.1}[botStyle(w,G)]||0;
   b.decT=now+3000;
-  if(s>.95){b.push=now+3000;b.amb=null;return}
+  if(s>.95||b.bot===3&&hp>=50&&!b.rlEnd&&!['sn','rpg'].includes(botStyle(w,G))){b.push=now+3000;b.amb=null;return}
   // ما يعرف مكانك بالضبط لو ما شافك: يقدّره تقريباً
   const t=m?{x:m.x,z:m.z}:{x:o.x+Math.random()*12-6,z:o.z+Math.random()*12-6};
   const C=findCover(md,b,[t],R.pl.filter(q=>q.bot&&q!==b&&q.al));
@@ -1012,7 +1012,7 @@ function botTick(R,b,md,now){
       if(b.cover&&!b.peeking&&now>(b.reT||0)&&Math.hypot(b.cover.x-b.x,b.cover.z-b.z)<=.3&&!hid(md,shooter,b.x,.65,b.z)){b.coverT=0;b.reT=now+800}
       if(now>b.coverT){known.sort((a,c)=>(c===shooter)-(a===shooter));b.cover=findCover(md,b,known,R.pl.filter(o=>o.bot&&o!==b&&o.al));b.coverT=now+3600;b.cyc=now}
       const C=b.cover;
-      if(C){const peek=b.peeking=!!(C.peek&&!b.rlEnd&&hp>=A.flee&&(now-b.cyc)%3600>1800),to=peek?C.peek:[C.x,C.z];
+      if(C){const peek=b.peeking=!!(C.peek&&!b.rlEnd&&hp>=A.flee&&(now-b.cyc)%3600>2700),to=peek?C.peek:[C.x,C.z];
         if(Math.hypot(to[0]-b.x,to[1]-b.z)>.3){goal=to;b.st=0}else b.st=!peek&&C.low&&hid(md,shooter,b.x,.65,b.z)?1:0}
       else{b.hiding=0;b.st=0}}   // ما فيه ساتر: يواجهك بدل ما يجلس مكشوف
     else{b.st=0;b.cover=null;b.peeking=false;
@@ -1071,7 +1071,11 @@ else if(W.pel&&td>4&&A.fight){const k=(Math.sin(now/600+b.x)>0?2.5:-2.5)/td;goal
       if(w==='rpg'){botRocket(R,b,tg,md,L,now);continue}
       bm(R,{t:'fx',id:b.id,k:'shot',w,x:+b.x.toFixed(2),z:+b.z.toFixed(2),y:0});
       const pc=W.melee?1:L.hit*(!W.pel&&!W.rocket&&W.rpm<=60?(td<8?.6:1.3):Math.min(1.4,.3+12/Math.max(td,6)))*(goal?.75:1)*botRecoil(b,w,td,b.sht)*(W.melee?1:botAimK(b,tg))*(tm.head&&!W.melee?.45:1);
-      let n=0;for(let k=0;k<(W.pel||1);k++)if(Math.random()<pc)n++;
+      // الرأس بس طالع وثابت: كل طلقة تعلّمه يعدّل التصويب
+      let pl=pc;if(tm.head&&!W.melee){const same=b.ln&&b.ln.id===tg.id&&Math.hypot(tg.x-b.ln.x,(tg.y||0)-b.ln.y,tg.z-b.ln.z)<.6&&b.ln.st===tg.st;
+        if(!same)b.ln={id:tg.id,x:tg.x,y:tg.y||0,z:tg.z,st:tg.st,v:0};else pl=Math.max(pc,pc+([0,.35,.6,.85][b.bot]-pc)*b.ln.v);
+        b.ln.v=Math.min(1,b.ln.v+1/([0,4,3,2][b.bot]*(W.rpm>=400?4:1)))}else b.ln=null;
+      let n=0;for(let k=0;k<(W.pel||1);k++)if(Math.random()<pl)n++;
       if(n){b.bw=w;const dmg=W.dmg*n*rangeK(W,td)*zoneK(W,tm.head&&!W.melee?2:(r=>r>.95?2:r>.85?4:r>.7?3:1)(Math.random()))*(tg.bot?1:BOT_DMG);
         if(Number.isFinite(dmg)&&nade(R,b,tg,dmg,now))ggKill(R,b)}
       if(W.rpm>=400&&!W.melee){if(!(b.burst>0))b.burst=5+(Math.random()*5|0);   // دفعات 5-9، وبالقريب رش متواصل (من تدريب 1000 جولة مع الارتداد)

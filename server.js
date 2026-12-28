@@ -832,6 +832,15 @@ function handle(p,m){
 setInterval(()=>wss.clients.forEach(ws=>{if(ws.P)flushS(ws.P)}),33);
 // ===== بوتات الأونلاين: يضيفها الليدر من الغرفة، وحركتها وتصويبها كلها بالسيرفر =====
 const BOT_LV=[null,{n:'سهل',react:900,hit:.16,gap:650,spd:2.1},{n:'متوسط',react:550,hit:.3,gap:400,spd:2.9},{n:'صعب',react:300,hit:.46,gap:260,spd:3.7}];
+// تصويب بشري (نفس أرقام AIM_* في bots.gd): turn=سرعة اللف rad/s، lag=تأخر التصويب، err=خطأ أول نظرة، forgive/floor=أثر حركتك، settle/first=دقة أول طلقات، jump=ضد القفز
+const BOT_AIM=[null,{turn:2.4,lag:.40,err:1.2,forgive:1.5,floor:.2,settle:1.6,first:.3,jump:.35},{turn:3.8,lag:.25,err:.8,forgive:2.2,floor:.3,settle:1,first:.45,jump:.5},{turn:5.5,lag:.14,err:.45,forgive:3,floor:.45,settle:.6,first:.65,jump:.7}];
+const wrapA=a=>Math.atan2(Math.sin(a),Math.cos(a));
+function botAim(b,tg,dt){const H=BOT_AIM[b.bot];
+  if(!tg){b.aimT=Math.max(0,(b.aimT||0)-dt*2);return}
+  if(!(b.aimT>0)||b.aimId!==tg.id){const a=Math.random()*6.283;b.aimId=tg.id;b.aimT=0;b.aimx=tg.x+Math.cos(a)*H.err;b.aimz=tg.z+Math.sin(a)*H.err;b.aimy=tg.y||0}
+  b.aimT+=dt;const k=1-Math.exp(-dt/H.lag);b.aimx+=(tg.x-b.aimx)*k;b.aimz+=(tg.z-b.aimz)*k;b.aimy+=((tg.y||0)-b.aimy)*k}
+function botAimK(b,tg){const H=BOT_AIM[b.bot];
+  return Math.max(H.floor,1-Math.hypot(tg.x-b.aimx,tg.z-b.aimz)/H.forgive)*(H.first+(1-H.first)*Math.min(1,b.aimT/H.settle))*(Math.abs((tg.y||0)-b.aimy)>.15?H.jump:1)}
 const BOT_GUNS=['ak','ar','ak74','r1','r2','smg','m249','snp','m200','mosin','benelli','remington','magnum','varyag','rpg','knife','spear'];
 function addBot(R,d){
   if(R.pl.length>=MAXP)return;const L=BOT_LV[d];if(!L)return;
@@ -844,7 +853,9 @@ const inMap=(md,x,z)=>{const q=md.bb||(md.bb=[0,1].flatMap(i=>{const v=md.sp.map
 const botClear=(md,x,z,nx,nz)=>inMap(md,nx,nz)&&![-.35,0,.35].some(o=>wallBetween(md,[x+o,.5,z],[nx+o,.5,nz])||wallBetween(md,[x,.5,z+o],[nx,.5,nz+o]));
 const BOT_AI=[null,{fov:1.2,flee:25,crowd:9,fight:0},{fov:1.5,flee:45,crowd:3,fight:1},{fov:1.9,flee:60,crowd:2,fight:1}];
 const angTo=(b,o)=>{const a=Math.atan2(-(o.x-b.x),o.z-b.z)-(b.yw||0);return Math.abs(Math.atan2(Math.sin(a),Math.cos(a)))};
-const sees=(md,b,o)=>!wallBetween(md,[b.x,(b.y||0)+(b.st?1:1.5),b.z],[o.x,(o.y||0)+bodyY(o),o.z]);
+// 0 ما يشوفه | 1 يشوف جسمه | 2 يشوف رأسه بس (ورا ساتر)
+const sees=(md,b,o)=>{const e=[b.x,(b.y||0)+(b.st?1:1.5),b.z],y=o.y||0,s=o.st|0,at=h=>!wallBetween(md,e,[o.x,y+h,o.z]);
+  return at([1,.65,.3][s])||at([1.29,.91,.45][s])?1:at([1.75,1.37,.55][s])?2:0};
 // تحليل الماب: شبكة 0.5م للمشي حول الصناديق + تقييم الكفر والتسلق
 const solidAt=(md,x,z)=>md.b.some(B=>{if(B[1]-B[4]>1.5||B[1]+B[4]<.35)return false;const c=Math.cos(B[6]),s=Math.sin(B[6]),dx=x-B[0],dz=z-B[2];return Math.abs(dx*c-dz*s)<B[3]+.4&&Math.abs(dx*s+dz*c)<B[5]+.4});
 function grid(md){if(md.g)return md.g;inMap(md,0,0);const[x0,x1,z0,z1]=md.bb,w=Math.ceil((x1-x0)*2),h=Math.ceil((z1-z0)*2),f=new Uint8Array(w*h);
@@ -873,7 +884,8 @@ function findCover(md,b,threats,mates){
       if(mates.some(m=>Math.hypot(m.x-x,m.z-z)<2.5))sc+=6;
       c.push({x,z,sc,edge:Math.max(B[3],B[5])+.6})}}
   let best=null;
-  for(const p of c.sort((a,d)=>a.sc-d.sc).slice(0,14)){
+  const main=threats[0];if(!main)return null;   // لازم الساتر يكون بينه وبين اللي يطلق عليه
+  for(const p of c.filter(p=>hid(md,main,p.x,1,p.z)&&hid(md,main,p.x,.65,p.z)).sort((a,d)=>a.sc-d.sc).slice(0,14)){
     let sc=p.sc,low=0;
     for(const t of threats){if(!hid(md,t,p.x,1,p.z))sc+=100;else if(!hid(md,t,p.x,1.6,p.z))low=1}
     const t=threats[0],d=Math.hypot(t.x-p.x,t.z-p.z)||1,ux=-(t.z-p.z)/d,uz=(t.x-p.x)/d;
@@ -911,7 +923,7 @@ function decide(R,b,md,now,hp,w){
   if(C)b.amb={C,look:cornerOf(md,t,[C.x,C.z]),until:now+9000}}
 // صاروخ البوت: نفس سرعة وانفجار صاروخ اللاعب، وتقدر تهرب منه
 function botRocket(R,b,tg,md,L,now){
-  const o=[b.x,(b.y||0)+1.35,b.z],miss=(1-L.hit)*2,a=[tg.x+(Math.random()*2-1)*miss,(tg.y||0)+.3,tg.z+(Math.random()*2-1)*miss];
+  const o=[b.x,(b.y||0)+1.35,b.z],miss=(1-L.hit)*2,a=[b.aimx+(Math.random()*2-1)*miss,b.aimy+.3,b.aimz+(Math.random()*2-1)*miss];
   const v=[a[0]-o[0],a[1]-o[1],a[2]-o[2]],len=Math.hypot(...v)||1,dir=v.map(q=>q/len);
   let at=a;for(let s=1;s<len;s+=.5){const q=o.map((c,i)=>c+dir[i]*s);if(wallBetween(md,o,q)){at=o.map((c,i)=>c+dir[i]*(s-.5));break}}
   const d=Math.hypot(at[0]-o[0],at[1]-o[1],at[2]-o[2]),t=d<32?(-22+Math.sqrt(484+90*d))/45:.8+(d-32)/58;
@@ -933,12 +945,27 @@ function botRecoil(b,w,d,t){const g=BOT_RC[w];if(!g)return 1;
 const BOT_FEEL={ak:[0.95,0.30],ar:[1.0,0.24],smg:[1.08,0.16],snp:[0.86,0.44],r1:[1.05,0.20],r2:[0.92,0.34],ak74:[0.97,0.27],m200:[0.80,0.56],mosin:[0.90,0.40],m249:[0.82,0.46],benelli:[0.95,0.28],remington:[0.9,0.36],magnum:[1.04,0.18],varyag:[1.06,0.14],rpg:[0.78,0.34],knife:[1.12,0.2],spear:[1.04,0.2]};   // [mv, ads] من FEEL في weapons.gd
 const BOT_DMG=1;
 const botStyle=(w,W)=>W.melee?'':W.rocket?'rpg':W.pel?'sg':W.rpm<=60?'sn':w==='smg'?'smg':w==='m249'?'lmg':'';   // same as BOT_DMG_MUL in bots.gd
+const spMid=md=>{const z=md.sp.map(q=>q[1]);return(Math.min(...z)+Math.max(...z))/2};
+// نفس _go_spawn في online_round.gd: كل لاعب وبوت له نقطة محسوبة من ترتيب ord، فما يتكررون
+function goSpawn(R,md,p){const idx=(R.ord||[]).indexOf(p.id);if(idx<0)return null;const P=md.sp,d=(a,c)=>Math.hypot(a[0]-c[0],a[1]-c[1]);
+  if(!R.teams){const ch=[P[0]];while(ch.length<=idx){let best=P[0],bd=-1;for(const q of P){const m=Math.min(...ch.map(c=>d(q,c)));if(m>bd){bd=m;best=q}}ch.push(best)}return ch[idx]}
+  const mid=spMid(md),mine=P.filter(q=>(q[1]>mid)===(p.t===0)),other=P.filter(q=>(q[1]>mid)!==(p.t===0));if(!mine.length)return null;
+  const oc=other.length?[other.reduce((s,q)=>s+q[0],0)/other.length,other.reduce((s,q)=>s+q[1],0)/other.length]:[0,0];
+  let an=mine[0];if(other.length)for(const q of mine)if(d(q,oc)>d(an,oc))an=q;
+  const srt=[...mine].sort((a,c)=>d(a,an)-d(c,an)),team=new Map(R.pl.map(x=>[x.id,x.t]));
+  const k=R.ord.slice(0,idx).filter(id=>team.get(id)===p.t).length;return srt[k%srt.length]}
+// رسبون البوت أثناء الجولة: نصف فريقه، مو فوق أحد، وأبعد شي عن الخصوم
+function botSpawn(R,md,b){const others=R.pl.filter(o=>o!==b&&o.im&&o.al),foes=others.filter(o=>!(R.teams&&o.t===b.t));
+  let c=md.sp;if(R.teams){const mid=spMid(md),h=c.filter(q=>(q[1]>mid)===(b.t===0));if(h.length)c=h}
+  const near=(q,l)=>Math.min(999,...l.map(o=>Math.hypot(o.x-q[0],o.z-q[1]))),free=c.filter(q=>near(q,others)>=4);
+  if(!free.length)return[...c].sort((a,d)=>near(d,others)-near(a,others))[0];
+  return free.map(q=>[near(q,foes)+Math.random()*6,q]).sort((a,d)=>d[0]-a[0])[0][1]}
 function botTick(R,b,md,now){
   const L=BOT_LV[b.bot],A=BOT_AI[b.bot],foes=R.pl.filter(o=>o!==b&&o.im&&o.al&&!o.pr&&!(R.teams&&o.t===b.t));
   if(b.rt!==R.t0||b.free){   // بداية الجولة أو رجع بعد الموت: أبعد نقطة ظهور عن الخصوم، وينسى كل شي
-    const far=q=>Math.min(999,...foes.map(o=>Math.hypot(o.x-q[0],o.z-q[1])))+Math.random()*6;
-    const q=md.sp.map(q=>[far(q),q]).sort((a,c)=>c[0]-a[0])[0][1];
-    b.rt=R.t0;b.free=0;b.side=false;b.rw=b.bg==='rnd'?BOT_GUNS[Math.random()*BOT_GUNS.length|0]:b.bg||'ak';b.x=q[0];b.z=q[1];b.y=0;b.st=0;b.yw=0;b.hist=[];b.goal=null;b.cover=null;b.coverT=0;b.cl=null;b.clT=0;b.wp=null;b.amb=null;b.push=0;b.decT=0;b.seenLd=b.ld;b.mem=new Map();b.tid=null;b.w=null;b.lb=null;b.rlEnd=0}
+    const q=(b.rt!==R.t0&&goSpawn(R,md,b))||botSpawn(R,md,b);
+    b.rt=R.t0;b.free=0;b.side=false;b.rw=b.bg==='rnd'?BOT_GUNS[Math.random()*BOT_GUNS.length|0]:b.bg||'ak';b.x=q[0];b.z=q[1];b.y=0;b.st=0;b.yw=0;b.hist=[];b.goal=null;b.cover=null;b.coverT=0;b.cl=null;b.clT=0;b.wp=null;b.amb=null;b.push=0;b.decT=0;b.seenLd=b.ld;b.mem=new Map();b.tid=null;b.w=null;b.lb=null;b.rlEnd=0;b.aimT=0}
+  const y0=b.yw||0,dt=Math.min(.2,(now-(b.ls||now-66))/1000);
   if(R.ph===3&&b.al){
     let w=R.gg?GG[Math.min(b.lv|0,GG.length-1)]:b.rw||'ak',W=WP[w],hp=hpNow(b,now);
     // بوت الآر بي جي: خصم قريب يشوفه = يسحب مسدس، ولما يبعد يرجع للقاذف
@@ -951,9 +978,10 @@ function botTick(R,b,md,now){
     // الإدراك: يشوف اللي قدامه، ويحس باللي قريب أو يطلق أو ضربه، ويتذكر آخر مكان 4 ثواني
     for(const o of foes){const d=Math.hypot(o.x-b.x,o.z-b.z),hit=b.lb===o&&now-b.ld<3000,loud=now-(o.sht||0)<1200;
       let m=b.mem.get(o.id);const known=m&&now-m.t<1500;
-      if((angTo(b,o)<A.fov||d<4||hit||loud||known)&&sees(md,b,o)){
+      const v=(angTo(b,o)<A.fov||d<4||hit||loud||known)?sees(md,b,o):0;
+      if(v){
         if(!m||now-m.t>600)b.mem.set(o.id,m={since:now});
-        Object.assign(m,{o,x:o.x,z:o.z,t:now,d,vis:1,hit,loud})}
+        Object.assign(m,{o,x:o.x,z:o.z,t:now,d,vis:1,head:v===2,hit,loud})}
       else if(m)m.vis=0}
     for(const[id,m]of b.mem)if(now-m.t>4000||!m.o.al||!foes.includes(m.o))b.mem.delete(id);
     if(R.teams)for(const q of R.pl){   // نداء الفريق: زميل شاف خصم، أو انقتل، فيعرف القريبين المكان التقريبي
@@ -975,13 +1003,18 @@ function botTick(R,b,md,now){
     let goal=null,speed=L.spd*(BOT_FEEL[w]||[1])[0];
     if(b.amb){const{C,look}=b.amb;climbDown(b);b.peeking=false;
       if(Math.hypot(C.x-b.x,C.z-b.z)>.3){goal=[C.x,C.z];b.st=0}
+      else if(tm&&!hid(md,tm,b.x,.65,b.z)){b.amb=null;b.st=0}
       else{b.st=C.low&&(b.rlEnd||!vis.length&&now%3000<1400)?1:0;if(!vis.length)b.yw=Math.atan2(-(look[0]-b.x),look[1]-b.z)}}
     else if(b.hiding&&known.length){
       climbDown(b);
-      if(now>b.coverT){b.cover=findCover(md,b,known,R.pl.filter(o=>o.bot&&o!==b&&o.al));b.coverT=now+3600;b.cyc=now}
+      const shooter=(b.lb&&b.mem.get(b.lb.id))||tm||known[0];
+      // انكشف وهو ورا الساتر (الخصم لف عليه): يدور ساتر غيره
+      if(b.cover&&!b.peeking&&now>(b.reT||0)&&Math.hypot(b.cover.x-b.x,b.cover.z-b.z)<=.3&&!hid(md,shooter,b.x,.65,b.z)){b.coverT=0;b.reT=now+800}
+      if(now>b.coverT){known.sort((a,c)=>(c===shooter)-(a===shooter));b.cover=findCover(md,b,known,R.pl.filter(o=>o.bot&&o!==b&&o.al));b.coverT=now+3600;b.cyc=now}
       const C=b.cover;
       if(C){const peek=b.peeking=!!(C.peek&&!b.rlEnd&&hp>=A.flee&&(now-b.cyc)%3600>1800),to=peek?C.peek:[C.x,C.z];
-        if(Math.hypot(to[0]-b.x,to[1]-b.z)>.3){goal=to;b.st=0}else b.st=!peek&&C.low?1:0}}
+        if(Math.hypot(to[0]-b.x,to[1]-b.z)>.3){goal=to;b.st=0}else b.st=!peek&&C.low&&hid(md,shooter,b.x,.65,b.z)?1:0}
+      else{b.hiding=0;b.st=0}}   // ما فيه ساتر: يواجهك بدل ما يجلس مكشوف
     else{b.st=0;b.cover=null;b.peeking=false;
       const last0=known[0];
       if(!b.cl&&A.fight&&!vis.length&&last0&&hp>60&&now>(b.clT||0)){b.clT=now+2000;b.cl=findClimb(md,b,last0);if(b.cl)b.cl.born=now}
@@ -1024,19 +1057,22 @@ else if(W.pel&&td>4&&A.fight){const k=(Math.sin(now/600+b.x)>0?2.5:-2.5)/td;goal
     if(goal){goal=route(md,b,goal,now);if(!goal){b.goal=null;b.cover=null}}
     if(goal){const dx=goal[0]-b.x,dz=goal[1]-b.z,d=Math.hypot(dx,dz),n=Math.min(d,speed*.066),x=b.x+dx/(d||1)*n,z=b.z+dz/(d||1)*n;
       if(!botClear(md,b.x,b.z,x,z)){b.goal=null;b.cover=null;b.wp=null}else{b.x=x;b.z=z;b.yw=Math.atan2(-dx,dz);if(d<.4)b.goal=null}}
-    const face=tm||(!b.amb&&b.hiding&&known[0])||(sneak&&lk);if(face)b.yw=Math.atan2(-(face.x-b.x),face.z-b.z);
+    botAim(b,tg,dt);
+    const face=tg?{x:b.aimx,z:b.aimz}:(!b.amb&&b.hiding&&known[0])||(sneak&&lk);if(face)b.yw=Math.atan2(-(face.x-b.x),face.z-b.z);
     if(W.melee){b.hiding=0;b.amb=null}
+    {const d=wrapA(b.yw-y0),m=Math.min(BOT_AIM[b.bot].turn,Math.abs(d)*8+.4)*dt;b.yw=y0+Math.max(-m,Math.min(m,d))}
+    const aimed=W.melee||!!tg&&Math.abs(wrapA(Math.atan2(-(b.aimx-b.x),b.aimz-b.z)-b.yw))<.3;
     const rel=()=>{if(!W.melee&&!b.rlEnd){b.rlEnd=now+(W.rl||(W.st||.5)*WM[w].mag||2)*1000;bm(R,{t:'fx',id:b.id,k:'reload',w,x:+b.x.toFixed(2),z:+b.z.toFixed(2),y:0})}};
     if(!vis.length&&b.am<WM[w].mag*.4)rel();
     // الإطلاق: لازم يشوفه، وتمر ردة الفعل، وعنده طلقات. الصعب يطلق وهو ينسحب، السهل لا
-    if(tg&&!b.rlEnd&&(!b.hiding||A.fight||b.peeking||b.amb)&&now-Math.max(tm.since,b.lock)>=L.react&&now-(b.sht||0)>=60000/W.rpm&&(w!=='rpg'||td>(R.gg?5:8))&&(!W.melee||td<=W.reach+.5)&&now>=(b.pause||0)&&(!W.pel||td<14)&&(W.pel||W.rocket||W.melee||W.rpm>60||now-Math.max(tm.since,b.lock)>=L.react+(BOT_FEEL[w]||[1,.2])[1]*1000)){
+    if(tg&&aimed&&!b.rlEnd&&(!b.hiding||A.fight||b.peeking||b.amb)&&now-Math.max(tm.since,b.lock)>=L.react&&now-(b.sht||0)>=60000/W.rpm&&(w!=='rpg'||td>(R.gg?5:8))&&(!W.melee||td<=W.reach+.5)&&now>=(b.pause||0)&&(!W.pel||td<14)&&(W.pel||W.rocket||W.melee||W.rpm>60||now-Math.max(tm.since,b.lock)>=L.react+(BOT_FEEL[w]||[1,.2])[1]*1000)){
       const iv=60000/W.rpm;let shots=0;b.sht=Math.max(b.sht||0,now-iv-66);
       while(now-b.sht>=iv&&b.am>0&&tg.al&&shots++<3){b.sht+=iv;b.am--;
       if(w==='rpg'){botRocket(R,b,tg,md,L,now);continue}
       bm(R,{t:'fx',id:b.id,k:'shot',w,x:+b.x.toFixed(2),z:+b.z.toFixed(2),y:0});
-      const pc=W.melee?1:L.hit*(!W.pel&&!W.rocket&&W.rpm<=60?(td<8?.6:1.3):Math.min(1.4,.3+12/Math.max(td,6)))*(goal?.75:1)*botRecoil(b,w,td,b.sht);
+      const pc=W.melee?1:L.hit*(!W.pel&&!W.rocket&&W.rpm<=60?(td<8?.6:1.3):Math.min(1.4,.3+12/Math.max(td,6)))*(goal?.75:1)*botRecoil(b,w,td,b.sht)*(W.melee?1:botAimK(b,tg))*(tm.head&&!W.melee?.45:1);
       let n=0;for(let k=0;k<(W.pel||1);k++)if(Math.random()<pc)n++;
-      if(n){b.bw=w;const dmg=W.dmg*n*rangeK(W,td)*zoneK(W,(r=>r>.95?2:r>.85?4:r>.7?3:1)(Math.random()))*(tg.bot?1:BOT_DMG);
+      if(n){b.bw=w;const dmg=W.dmg*n*rangeK(W,td)*zoneK(W,tm.head&&!W.melee?2:(r=>r>.95?2:r>.85?4:r>.7?3:1)(Math.random()))*(tg.bot?1:BOT_DMG);
         if(Number.isFinite(dmg)&&nade(R,b,tg,dmg,now))ggKill(R,b)}
       if(W.rpm>=400&&!W.melee){if(!(b.burst>0))b.burst=5+(Math.random()*5|0);   // دفعات 5-9، وبالقريب رش متواصل (من تدريب 1000 جولة مع الارتداد)
         if(--b.burst===0&&td>=16){b.pause=now+(250+Math.random()*250+L.react*.3)*.5;break}}}
@@ -1050,7 +1086,7 @@ else if(W.pel&&td>4&&A.fight){const k=(Math.sin(now/600+b.x)>0?2.5:-2.5)/td;goal
       if(!open(b.yw))for(const d of[.8,-.8,1.6,-1.6,2.4,-2.4,3.14])if(open(b.yw+d)){b.yw+=d;break}}}
   const hs=b.hist||(b.hist=[]);hs.push({t:now,x:b.x,z:b.z,st:b.st});while(hs.length>2&&now-hs[0].t>1200)hs.shift();
   b.ls=now;
-  sendS(R,{t:'s',id:b.id,x:+b.x.toFixed(2),z:+b.z.toFixed(2),y:+(b.y||0).toFixed(2),yw:b.yw||0,pt:0,st:b.st,ts:now-R.t0,hp:b.al?Math.round(hpNow(b,now)):0})}
+  sendS(R,{t:'s',id:b.id,x:+b.x.toFixed(2),z:+b.z.toFixed(2),y:+(b.y||0).toFixed(2),yw:-(b.yw||0),yc:1,pt:0,st:b.st,ts:now-R.t0,hp:b.al?Math.round(hpNow(b,now)):0})}
 setInterval(()=>{const now=Date.now();for(const R of rooms.values()){if(!R.on||R.ph<2)continue;
   const md=mapData(R.map);if(!md||!md.sp.length)continue;
   for(const b of R.pl)if(b.bot&&b.im&&R.on)try{botTick(R,b,md,now)}catch(e){console.error('bot',e&&e.stack||e)}}},66).unref();

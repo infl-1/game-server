@@ -731,8 +731,10 @@ function handle(p,m){
     if(Math.hypot(bx-g.x,bz-g.z)>grReach(g,G)||by>g.ym+1.5)return;
     {const dd=Math.hypot(bx-g.x,bz-g.z);const mn=g.k==='mine';if(dd>(mn?3:8)&&g.vh>.5&&((bx-g.x)*g.vx+(bz-g.z)*g.vz)/(dd*g.vh)<(mn?.75:.5))return}   // الانفجار البعيد لازم يكون باتجاه الرمية (كان ينفع تفجّرها فوق أي عدو ضمن المدى)      // أبعد من اللي تقدر تقطعه بسرعتها/جاذبيتها = غش
     g.done=1;
-    bm(R,{t:'gx',id:p.id,gid:m.gid|0,k:g.k,x:+bx.toFixed(2),y:+by.toFixed(2),z:+bz.toFixed(2)},p);
-    if(G.fire){g.fire={x:bx,y:by,z:bz,end:now+G.dur,last:0,n:{}};return}   // النار: الضرر يجي لاحقاً من رسائل gf (كل نص ثانية)
+    // الحارقة لصقت على لاعب: لازم يكون حي وقريب من مكان اللصق، وبعدها النار تتحرك معه
+    const on=g.k==='incend'&&m.on?R.pl.find(x=>x.id===m.on&&x!==p&&x.im&&x.al&&Math.hypot(x.x-bx,x.z-bz)<=2.5&&by-(x.y||0)>-.5&&by-(x.y||0)<2.4):null;
+    bm(R,{t:'gx',id:p.id,gid:m.gid|0,k:g.k,x:+bx.toFixed(2),y:+by.toFixed(2),z:+bz.toFixed(2),...(on?{on:on.id}:{})},p);
+    if(G.fire){g.fire={x:bx,y:by,z:bz,end:now+G.dur,last:0,n:{}};if(on)Object.assign(g.fire,{on:on.id,d:on.d,oy:by-(on.y||0),fy:on.y||0});return}   // النار: الضرر يجي لاحقاً من رسائل gf (كل نص ثانية)
     const ids=Array.isArray(m.hits)?[...new Set(m.hits)].slice(0,8):[];
     for(const id of ids){
       const tg=R.pl.find(x=>x.id===id);if(!tg||!tg.im||!tg.al||tg.pr)continue;
@@ -748,6 +750,9 @@ function handle(p,m){
   if(m.t==='gf'){
     const g=p.gl&&p.gl[m.gid|0],F=g&&g.fire;if(!F)return;const G=GR[g.k];
     if(now>F.end+700||now-F.last<400)return;F.last=now;
+    if(F.on){const s=R.pl.find(x=>x.id===F.on);
+      if(s&&s.im&&s.al&&s.d===F.d){F.x=s.x;F.z=s.z;F.fy=s.y||0;F.y=F.fy+F.oy}
+      else{F.on=null;F.y=F.fy+.1}}                            // مات أو طلع: تطيح على الأرض مكانه الأخير
     const ids=Array.isArray(m.hits)?[...new Set(m.hits)].slice(0,8):[];
     for(const id of ids){
       const tg=R.pl.find(x=>x.id===id);if(!tg||!tg.im||!tg.al||tg.pr)continue;

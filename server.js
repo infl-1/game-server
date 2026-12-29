@@ -65,7 +65,7 @@ const zoneK=(W,z)=>W.melee?1:z===2?W.hs:z===3?BELLY:(z===4||z===5)?W.lm:1;
 const GR={frag:{fuse:3000,r:5.5,spd:16,tiers:[[3,100],[5.5,80]]},mine:{arm:1200,life:90000,r:4,spd:9,dmg:115},conc:{fuse:1800,r:10,spd:16,dur:6},smoke:{fuse:1600,r:7.5,spd:16},
   // step128: incend حارقة تلتصق بالسطح وتحرق ضمن كرة نصف قطرها r | molotov تنكسر عند الارتطام وبقعة نار على الأرض | الاثنتين تنفجران عند الارتطام (arm = أقل وقت)
   // fuse هنا = أطول زمن طيران فقط. النار: dps ضرر بالثانية لمدة dur مللي ثانية (يُحسب كل 0.5ث من رسائل gf للرامي). flash ضوئية: تعمّي وتصمّ dur ثواني ضمن r (تتناقص مع المسافة)
-  incend:{arm:100,fuse:6000,r:2.6,spd:16,dur:4000,dps:27.5,fire:'sphere'},molotov:{arm:100,fuse:6000,r:3.6,spd:14,dur:6000,dps:20,fire:'floor'},flash:{fuse:1600,r:16,spd:16,dur:5.5}};   // spd = سرعة الرمي في اللعبة (grenades.gd THROW_SPEED / speed) — السيرفر يقبل لين هذي + دفعة الرفع 2.2 + هامش
+  incend:{arm:100,fuse:6000,r:2.6,spd:16,dur:4000,dps:31.625,fire:'sphere'},molotov:{arm:100,fuse:6000,r:3.6,spd:14,dur:6000,dps:23,fire:'floor'},flash:{fuse:1600,r:16,spd:16,dur:5.5}};   // spd = سرعة الرمي في اللعبة (grenades.gd THROW_SPEED / speed) — السيرفر يقبل لين هذي + دفعة الرفع 2.2 + هامش
 // أقصى مسافة أفقية تقدر قنبلة تقطعها: طيران حر بلا جدران لين الأرض (أبعد ما يكون) + تدحرج بعد الهبوط + هامش (تأخير الشبكة 0.3ث + الارتدادات/الجاذبية تقصّر دايماً)
 function grReach(g,G){
   if(G.life)return g.Lf*1.05+2.5;                               // اللغم يلصق بأول سطح: ما يزيد عن طيرانه الحر
@@ -104,6 +104,7 @@ const IDX=path.join(__dirname,'index.html');
 const srv=http.createServer((q,r)=>{
   if(q.url==='/healthz'){r.end('ok');return}
   if(!httpOK(clientIp(q))){r.writeHead(429);r.end('slow down');return}
+  if(q.method==='POST'&&q.url==='/fr'){frRoute(q,r);return}
   {const pth=(q.url||'').split('?')[0];if(q.method==='POST'&&/^\/acc\/(register|login|pw|save|logout|check)$/.test(pth)){accRoute(q,r,pth);return}}
   {const pth=(q.url||'').split('?')[0];if(q.method==='POST'&&/^\/acc\/g\/(start|poll)$/.test(pth)){gRoute(q,r,pth);return}if(q.method==='GET'&&pth==='/acc/g/cb'){gCb(q,r);return}}
   if(q.url.split('?')[0]==='/ice'){   // سيرفرات الاتصال الصوتي: STUN + (اختياري) TURN من متغيرات البيئة TURN_URLS / TURN_USER / TURN_PASS
@@ -154,7 +155,7 @@ const validMap=n=>typeof n==='string'&&MAPNAMES.has(n);   // فقط الخرائ
 function mapData(n){if(!validMap(n))return null;if(has(MAPD,n))return MAPD[n];
   let d=null;try{const j=JSON.parse(fs.readFileSync(path.join(__dirname,'maps',n+'.json'),'utf8')),ok=(a,l)=>Array.isArray(a)&&a.length>=l&&a.every(Number.isFinite);
     d={b:(j.boxes||[]).filter(a=>ok(a,7)),sp:(j.spawns||[]).filter(a=>ok(a,2))};let ex=0;for(const B of d.b)ex=Math.max(ex,Math.abs(B[0])+Math.max(B[3],B[5]),Math.abs(B[2])+Math.max(B[3],B[5]));for(const q of d.sp)ex=Math.max(ex,Math.abs(q[0]),Math.abs(q[1]));d.ext=Math.max(300,ex+150)}catch(e){console.warn('no map data for',n,'- wall/spawn checks off')}
-  MAPD[n]=d;return d}
+  d.n=n;MAPD[n]=d;return d}
 // مقطع (a→b) يخترق صندوق مدوّر حول Y؟ (slab test بعد تدوير النقاط لفضاء الصندوق). E تقليص بسيط حتى ما تنحسب الملامسة اختراق
 function segBox(a,b,B){const E=.1,c=Math.cos(B[6]),s=Math.sin(B[6]);   // yaw بنفس اتجاه Godot (rotation.y): نحوّل النقطة للفضاء المحلي بمعكوس دورانه
   const L=q=>{const x=q[0]-B[0],z=q[2]-B[2];return[x*c-z*s,q[1]-B[1],x*s+z*c]},o=L(a),e=L(b);let t0=0,t1=1;
@@ -203,7 +204,7 @@ const setG=(p,g)=>{p.g=g;p.gv=gvOf(g)};
 function sendPics(R,x){const sn=x.seen||(x.seen={});for(const q of R.pl)if(q!==x&&q.g&&sn[q.id]!==q.gv){sn[q.id]=q.gv;send(x,{t:'pic',id:q.id,gv:q.gv,g:q.g})}}
 const picsAll=R=>{R.pl.forEach(x=>sendPics(R,x));(R.sp||[]).forEach(x=>sendPics(R,x))};
 const LD=R=>{const l=R.ld;return l&&(R.pl.includes(l)||(R.sp||[]).includes(l))?l:R.pl.find(x=>!x.bot)||(R.sp||[])[0]||R.pl[0]};   // الليدر: R.ld (ممكن يكون مشاهد) وإلا أول لاعب
-const LDMSG=new Set(['kick','vmute','lead','botteam','mode','cfg','go']);   // رسائل الليدر: تمر حتى لو هو مشاهد
+const LDMSG=new Set(['kick','vmute','lead','botteam','mode','cfg','go','bot','botgun','botlv']);   // رسائل الليدر: تمر حتى لو هو مشاهد
 const info=R=>R.pl.map(p=>({id:p.id,n:p.n,t:p.t,s:p.s,r:p.rd||p.bot?1:0,vm:p.vm?1:0,a:p.a|0,gv:p.gv||'',sk:p.sk||'',pk:p.pkl||p.pk||{b:'',g:'',r:''},lv:p.lv|0,bg:p.bg||''}));
 // ===== تخزين إحصائيات اللاعبين: Upstash Redis المجاني (لو UPSTASH_REDIS_REST_URL و UPSTASH_REDIS_REST_TOKEN موجودين) وإلا ملف JSON: قتلات / موتات / جولات / فوز، مربوطة بمعرّف سري ينشئه الجهاز ويرسله uid
 // المفتاح المحفوظ هو sha256(uid) فلو تسرّب الملف ما ينكشف المعرّف نفسه. على Render المجاني الملفات تضيع مع كل نشر،
@@ -298,6 +299,69 @@ const snapClean=(v,d)=>{if(v===null||typeof v==='boolean')return v;if(typeof v==
   return null};
 const okSnap=s=>s&&typeof s==='object'&&!Array.isArray(s)&&JSON.stringify(s).length<=50000?snapClean(s,0):null;   // حدود العمق/المفاتيح/الأنواع (لقطة الحساب تنحمّل عند عميل غيرك)
 const cleanUid=u=>typeof u==='string'&&/^[a-f0-9]{32}$/.test(u)?u:'';
+// ===== الأصدقاء (v269): طلب واحد POST /fr. الشات بالذاكرة فقط (ينمسح مع إعادة تشغيل السيرفر)
+const CHAT=new Map(),UNR=new Map(),SEEN=new Map();
+const fidGet=async f=>REMOTE?await rcmd(['GET','f:'+f]):(FA.f||{})[f];
+async function fidSet(f,eh){if(REMOTE)return(await rcmd(['SET','f:'+f,eh,'NX']))==='OK';FA.f=FA.f||{};if(FA.f[f])return false;FA.f[f]=eh;touchA();return true}
+const BUSY=new Map(),MSG_TTL=12*3600*1000,EVS=new Map(),ASK=new Map();
+const fresh=c=>(c||[]).filter(x=>Date.now()-x.at<MSG_TTL);
+setInterval(()=>{for(const[k,c]of CHAT){const f=fresh(c);if(f.length)CHAT.set(k,f);else CHAT.delete(k)}
+  for(const[k,l]of EVS)if(l.every(x=>Date.now()-x.at>90000))EVS.delete(k);
+  for(const[k,t]of ASK)if(Date.now()-t>120000)ASK.delete(k)},60000).unref();
+const pushEv=(to,ev)=>{const l=(EVS.get(to)||[]).filter(x=>x.id!==ev.id&&Date.now()-x.at<90000);l.push({...ev,at:Date.now()});EVS.set(to,l.slice(-10))};
+function frStat(uk){
+  for(const R of rooms.values())if([...R.pl,...(R.sp||[])].some(p=>p.uk===uk&&!p.gone)){
+    const mode=(R.gg?'لعبة الأسلحة':R.teams?'فرق':'فردي')+' - '+(R.map==='ship'?'السفينة':'القطار');
+    return R.on?{st:'match',mode,min:R.t0?Math.max(0,Math.floor((Date.now()-R.t0)/60000)):0}:{st:'room',mode}}
+  return null}
+const presence=(h,uk)=>frStat(uk)||(Date.now()-(BUSY.get(h)||0)<45000?{st:'match',mode:'تدريب'}:null);
+function frRoute(q,r){
+  const out=(c,o)=>{r.writeHead(c,{'content-type':'application/json','cache-control':'no-store'});r.end(JSON.stringify(o))};
+  if(!linkLim(clientIp(q),'Fi',3000,60000))return out(429,{e:'slow'});
+  readBody(q,async txt=>{try{
+    let m;try{m=JSON.parse(txt)}catch(e){}
+    const uid=m&&cleanUid(m.uid);if(!uid)return out(400,{e:'bad'});
+    const uk=cleanU(uid),eh=await ukOwner(uk),a=eh&&await accGet(eh);
+    if(!a||!tokOK(a,m.tok))return out(401,{e:'login'});
+    if(!linkLim(uk,'F',90,60000))return out(429,{e:'slow'});
+    a.fr=a.fr||[];a.rq=a.rq||[];
+    while(!a.fid){const f=String(crypto.randomInt(1e7,1e8));if(await fidSet(f,a.eh)){a.fid=f;await accPut(a)}}
+    SEEN.set(a.eh,Date.now());if(m.busy===true)BUSY.set(a.eh,Date.now());else BUSY.delete(a.eh);
+    if(m.a!==undefined){const av=cleanA(m.a),g=m.g===undefined?a.ag||'':cleanG(m.g);if(av!==a.av||g!==(a.ag||'')){a.av=av;a.ag=g;await accPut(a)}}
+    const have=Array.isArray(m.have)?m.have:[];const nm=cleanN(m.n);if(nm&&nm!==a.nm){a.nm=nm;await accPut(a)}
+    const id=typeof m.id==='string'?m.id:'',oh=/^\d{8}$/.test(id)?await fidGet(id):'',o=oh&&oh!==a.eh?await accGet(oh):null;
+    const key=o&&[a.eh,o.eh].sort().join();let note='';
+    if(m.op&&m.op!=='poll'){
+      if(!['add','ok','del','msg','req'].includes(m.op))return out(400,{e:'bad'});
+      if(m.op==='add'&&!linkLim(uk,'Ad',10,600000))return out(200,{note:'طلبات إضافة كثيرة، انتظر شوي'});
+      if(!o)return out(200,{note:'ما لقيت لاعب بهذا الرقم'});
+      const ping=m.op==='req'||(m.op==='msg'&&!!m.room&&!m.go);   // دعوة أو طلب انضمام: مرة كل 30ث لنفس الشخص
+      const busy=presence(o.eh,o.uk)?.st==='match';
+      if(m.op==='msg'&&!linkLim(uk,'M',20,60000))return out(200,{note:'رسائل كثيرة، انتظر دقيقة'});
+      if(ping&&busy)return out(200,{note:'خويك داخل قيم'});
+      if(ping&&!linkLim(a.eh+o.eh,'I',1,30000))return out(200,{note:'انتظر 30 ثانية قبل تعيدها'});
+      o.fr=o.fr||[];o.rq=o.rq||[];const friend=a.fr.includes(o.eh);
+      const link=()=>{a.rq=a.rq.filter(x=>x!==o.eh);o.rq=o.rq.filter(x=>x!==a.eh);if(a.fr.length<100&&o.fr.length<100){a.fr.push(o.eh);o.fr.push(a.eh);note='صرتوا أصدقاء'}else note='القائمة ممتلئة'};
+      if(m.op==='add'){if(friend)note='هو صديقك من قبل';else if(a.rq.includes(o.eh))link();else{if(!o.rq.includes(a.eh)&&o.rq.length<50)o.rq.push(a.eh);note='انرسل طلب الإضافة'}}
+      else if(m.op==='ok'&&a.rq.includes(o.eh)){if(m.yes)link();else a.rq=a.rq.filter(x=>x!==o.eh)}
+      else if(m.op==='del'){a.fr=a.fr.filter(x=>x!==o.eh);o.fr=o.fr.filter(x=>x!==a.eh);CHAT.delete(key)}
+      else if(m.op==='msg'&&friend){const t=(typeof m.text==='string'?m.text:'').replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/g,' ').trim().slice(0,200),room=typeof m.room==='string'&&/^\d{5}$/.test(m.room)?m.room:'';
+        if(t||room){const c=fresh(CHAT.get(key));c.push({f:a.fid,t,room,at:Date.now()});CHAT.set(key,c.slice(-40));if(CHAT.size>5000)CHAT.delete(CHAT.keys().next().value);
+          const u=UNR.get(o.eh)||{};u[a.fid]=(u[a.fid]|0)+1;UNR.set(o.eh,u);
+          if(room){const asked=ASK.delete(o.eh+a.eh);pushEv(o.eh,{id:a.fid,n:a.nm||'لاعب',type:m.go&&asked?'go':'inv',room})}}}
+      else if(m.op==='req'&&friend&&presence(o.eh,o.uk)?.st==='room'){ASK.set(a.eh+o.eh,Date.now());pushEv(o.eh,{id:a.fid,n:a.nm||'لاعب',type:'req'});note='انرسل طلب الانضمام'}
+      await accPut(a);await accPut(o);
+    }
+    const u=UNR.get(a.eh)||{};let chat=[];
+    if(o&&a.fr.includes(o.eh)){chat=fresh(CHAT.get(key));delete u[o.fid]}
+    const info=l=>async h=>{const x=await accGet(h);if(!x)return null;const gh=x.ag?ehOf(x.ag).slice(0,12):'',on=Date.now()-(SEEN.get(h)||0)<45000;
+      return{av:x.av|0,gh,g:gh&&!have.includes(gh)?x.ag:undefined,...(l===a.fr&&presence(h,x.uk)),id:x.fid,n:x.nm||'لاعب',on,u:u[x.fid]|0}};
+    const list=async l=>(await Promise.all(l.map(info(l)))).filter(Boolean);
+    const fr=(await list(a.fr)).sort((x,y)=>y.on-x.on);
+    const ev=(EVS.get(a.eh)||[]).filter(x=>Date.now()-x.at<90000&&fr.some(p=>p.id===x.id));EVS.delete(a.eh);
+    out(200,{ev,me:a.fid,note,fr,rq:await list(a.rq),chat});
+  }catch(e){console.error('fr',e&&e.message);out(500,{e:'srv'})}});
+}
 function accRoute(q,r,path){
   const ip=clientIp(q),H={'content-type':'application/json','cache-control':'no-store'},out=(c,o)=>{r.writeHead(c,H);r.end(JSON.stringify(o))};
   readBody(q,async txt=>{
@@ -504,6 +568,11 @@ function armPre(R,wait=PRE_WAIT){clearTimeout(R.pt);const t0=R.t0;
     if(Date.now()-R.t0<PRE_MAX){armPre(R);return}            // ولا أحد جهز: نمهلهم أكثر (تحميل بطيء)
     liveAll(R,true)},wait)}                              // ولا أحد أرسل rdy أبداً (عملاء قدام): تبدأ الجولة بدون تجميد
 function sendGo(R,p,now){p.gst=now;p.tp=now+TP_GRACE;send(p,{t:'go',ord:R.ord,fz:Math.max(1,Math.ceil((R.tg+FREEZE*1000-now)/1000)),tm:Math.max(1,Math.round((R.tg+R.tm*1000-now)/1000))})}
+// بوتات بس: ما أحد يرسل rdy، فننتظر المشاهدين يخلصون التحميل (نبضة ld كل 3ث) بدل PRE_WAIT كامل
+function armBots(R,wait=4500){clearTimeout(R.pt);const t0=R.t0;
+  R.pt=setTimeout(()=>{if(!R.on||R.t0!==t0||R.ph!==1)return;const n=Date.now();
+    if(n-t0<PRE_MAX&&(R.sp||[]).some(x=>n-(x.ldT||0)<3800)){armBots(R,1500);return}
+    startGo(R)},wait)}
 function startGo(R){const t0=R.t0,now=Date.now();clearTimeout(R.pt);R.ph=2;R.tg=now;
   const ord=R.pl.filter(x=>x.im&&x.rdy).sort((a,b)=>a.s-b.s);R.ord=ord.map(x=>x.id);   // ترتيب ثابت (حسب المربع): الفريق الأول ثم الثاني. العملاء يحسبون مكانهم منه
   for(const x of ord){   // كل شي يتصفّر عند go: صحة، قتلات، نقاط، ذخيرة، قنابل
@@ -532,7 +601,10 @@ function out(R,p){if(!R.on||!p.im)return;grClear(R,p);p.im=0;p.rd=0;
   const over=()=>act(R).length<2||(!act(R).some(x=>!x.bot)&&!(R.sp||[]).length),rem=act(R).length,last=over()?1:0;
   bm(R,{t:'left',id:p.id,n:p.n,rem,last});if(R.ph===1)preCheck(R);   // اللي طلع كان آخر واحد ننتظره؟
   if(last){const t0=R.t0;setTimeout(()=>{if(R.on&&R.t0===t0&&over())endRound(R)},3000)}}
-function leave(p){const R=p.R;if(!R)return;if(p.spec){if(R.ld===p)R.ld=null;R.sp=R.sp.filter(x=>x!==p);p.spec=0;p.R=null;lobby(R);return}if(R.on&&p.pm){if(R.ph===3&&!R.pl.some(x=>x.bot))addRound(p,false,capK(R,Date.now()));p.pm=0}   // الخروج قبل live ما يُحسب خسارة
+function leave(p){const R=p.R;if(!R)return;if(p.spec){if(R.ld===p)R.ld=null;R.sp=R.sp.filter(x=>x!==p);p.spec=0;p.R=null;
+  if(!R.sp.length&&!R.pl.some(x=>!x.bot)){clearTm(R);clearTimeout(R.lqt);R.on=0;rooms.delete(R.code);return}   // ما بقي إلا بوتات: تنقفل الغرفة
+  if(R.on&&!R.sp.length&&!act(R).some(x=>!x.bot))endRound(R);   // الجولة ما فيها إلا بوتات وما أحد يشاهد
+  lobby(R);return}if(R.on&&p.pm){if(R.ph===3&&!R.pl.some(x=>x.bot))addRound(p,false,capK(R,Date.now()));p.pm=0}   // الخروج قبل live ما يُحسب خسارة
   out(R,p);p.R=null;R.pl=R.pl.filter(x=>x!==p);if(R.ld===p)R.ld=null;
   if(!R.pl.some(x=>!x.bot)&&!(R.sp||[]).length)R.pl=[];   // ما بقي إلا بوتات: تنقفل الغرفة
   if(!R.pl.length&&R.ld&&(R.sp||[]).includes(R.ld)){const L=R.ld;R.sp=R.sp.filter(x=>x!==L);L.spec=0;L.s=pickSlot(R);L.t=L.s<PER?0:1;L.rd=0;L.im=0;L.pm=0;R.pl.push(L)}   // الليدر كان يشاهد وآخر لاعب طلع: يرجع يلعب بدل ما تنقفل الغرفة
@@ -578,6 +650,14 @@ function handle(p,m){
     if(REMOTE)loadRec(p).then(()=>{if(p.R)sendStats(p)});else sendStats(p);return}
   if(!R)return;
   // تغيير الصورة أو الاسم (يتحدث عند الكل في الغرفة)
+  if(m.t==='chat'){   // شات الجولة: السيرفر هو اللي يحدد مين يستلم
+    if(!R.on||typeof m.text!=='string'||thr(p,'chat',1000,now))return;
+    if(!linkLim(p.uk||p.id,'C',20,60000))return;
+    const t=m.text.replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/g,' ').trim().slice(0,100);if(!t)return;
+    const all=!R.teams||!!p.spec||m.all===true;
+    const mate=q=>q===p||(!!R.teams&&!p.spec&&!q.spec&&q.t===p.t);
+    for(const q of[...R.pl.filter(x=>x.im&&!x.bot),...(R.sp||[])])if(all||mate(q))send(q,{t:'chat',id:p.id,n:p.n,text:t,all:all?1:0,mate:mate(q)?1:0});
+    return}
   if(m.t==='rtc'){if(typeof m.to!=='string'||!m.d||typeof m.d!=='object'||Array.isArray(m.d)||!Object.keys(m.d).every(k=>RTC_K[k]&&typeof m.d[k]===RTC_K[k]))return;const tg=R.pl.find(x=>x.id===m.to)||(R.sp||[]).find(x=>x.id===m.to);if(!tg||tg===p||(R.on&&(p.spec||tg.spec))||thr(p,'rtc:'+tg.id,25,now))return;   // حد الرسائل لكل هدف (كان واحد لكل المرسل فيقطع الصوت عند 8 لاعبين)
     if(p.vm&&m.d.v!==undefined)return;   // الليدر كاتم صوته: ما يوصل منه أي صوت
     const sd=JSON.stringify(m.d);if(sd.length>3000||!bud(p,'rb',sd.length,now,RTC_OUT)||!bud(tg,'ri',sd.length,now,RTC_IN))return;send(tg,{t:'rtc',from:p.id,d:m.d});return}
@@ -587,7 +667,8 @@ function handle(p,m){
   if(m.t==='sk'){if(thr(p,'sk',300,now))return;p.sk=cleanS(m.sk);if(!R.on)lobby(R);return}   // تغيير السكن (يظهر عند الباقين بالجولة الجاية)
   // ===== المشاهدين: خارج R.pl (ما ينحسبون بأي شي)، يستقبلون بس
   if(p.R&&p.spec&&!(LD(p.R)===p&&LDMSG.has(m.t))){const S=p.R;if(m.t==='slot'&&!S.on&&S.pl.length<MAXP){S.sp=S.sp.filter(x=>x!==p);p.spec=0;p.s=(Number.isInteger(m.s)&&m.s>=0&&m.s<MAXP&&!S.pl.some(x=>x.s===m.s))?m.s:pickSlot(S);p.t=p.s<PER?0:1;p.rd=0;p.im=0;p.pm=0;S.pl.push(p);lobby(S)}
-    else if(m.t==='spec'&&!S.sp.some(x=>x.si===(m.i|0))&&m.i>=0&&m.i<SPMAX){p.si=m.i|0;lobby(S)}return}
+    else if(m.t==='spec'&&!S.sp.some(x=>x.si===(m.i|0))&&m.i>=0&&m.i<SPMAX){p.si=m.i|0;lobby(S)}
+    else if(m.t==='ld')p.ldT=now;return}
   if(m.t==='spec'){const S=p.R,i=m.i|0;if(!S||S.on||i<0||i>=SPMAX||(S.sp||[]).some(x=>x.si===i))return;
     if(LD(S)===p){if(S.pl.length<2)return send(p,{t:'warn',m:'لازم يكون فيه لاعب ثاني بالغرفة قبل ما تصير مشاهد'});S.ld=p}   // الليدر يبقى ليدر وهو مشاهد
     S.pl=S.pl.filter(x=>x!==p);(S.sp||(S.sp=[])).push(p);p.spec=1;p.si=i;p.rd=0;lobby(S);return}
@@ -627,7 +708,7 @@ function handle(p,m){
     R.pl.forEach(x=>{x.hp=100;x.ld=0;x.al=1;x.k=0;x.d=0;x.pts=0;x.free=1;x.lh=0;x.im=1;x.pm=1;x.rd=0;x.post=null;x.dodge=null;x.pause=0;x.burst=0;x.rcP=0;x.rcY=0;x.am={};x.fs={};x.vb=0;x.cr=0;x.rlw=0;x.pkl=Object.assign({},x.pk);x.wlk=x.wl?x.wl.slice():null;x.gi=R.gg?{}:grStart(x);x.lv=0;if(R.gg)x.wlk=[GG[0]];x.gl={};x.glt=0;x.st=0;x.hist=[];x.gq=null;x.gu=0;x.gwin=GEAR_START;x.pr=PRE&&!x.bot?1:0;x.rdy=x.bot?1:0;x.go=0;x.tp=0});   // بيركات الجولة تتجمّد هنا
     R.ph=PRE?1:3;R.tg=PRE?0:now;R.tl0=PRE?0:now;R.ord=null;
     picsAll(R);bcast(R,{t:'start',map:R.map,tm:R.tm,teams:R.teams,gg:R.gg|0,op:R.op|0,lad:R.gg?GG:undefined,pl:info(R),...(PRE?{pre:1}:{})});
-    if(PRE)armPre(R);else R.timer=setTimeout(()=>endRound(R),R.tm*1000);return}
+    if(PRE){if(R.pl.some(x=>!x.bot))armPre(R);else armBots(R)}else R.timer=setTimeout(()=>endRound(R),R.tm*1000);return}
   if(!R.on||!p.im)return;
   // قبل live: لا ضرر ولا قنابل ولا صواريخ (العميل ما يرسلها أصلاً، وهذا حماية من الغش)، وطلقات التجربة ما تقفل مهلة تبديل العتاد
   if(p.pr&&(m.t==='hit'||m.t==='rk'||m.t==='rb'||m.t==='gr'||m.t==='gh'||m.t==='gb'||m.t==='gf'||m.t==='gs'))return;
@@ -829,7 +910,7 @@ function handle(p,m){
     let pn=1;if(W.pel){if(!(p.sb>0)||p.sbw!==m.w||now-(p.sbt||0)>3000)return;pn=Math.max(1,Math.min(p.sb,W.pel,m.n|0));p.sb-=pn}   // الشوتقن: كل طلقة لها ميزانية خرطوش (pel) تتوزع على دفعات الإصابة
     else{if((p.cr||0)<=0)return;p.cr--}                                                   // كل إصابة لازم لها طلقة (ذخيرة/تعبئة محسوبة)
     p.lh=now;const hd=zn===2?1:0,
-      dmg=W.dmg*(W.pel?pn:1)*rangeK(W,dist)*zoneK(W,zn);   // الضرر = ضرر السلاح × (عدد الخرطوش اللي أصابت للشوتقن، m.n) × نقص المسافة × منطقة الجسم
+      dmg=W.dmg*(W.pel?pn*(m.ns?1.2:1):1)*rangeK(W,dist)*zoneK(W,zn);   // الضرر = ضرر السلاح × (عدد الخرطوش اللي أصابت للشوتقن، m.n) × نقص المسافة × منطقة الجسم
     if(!Number.isFinite(dmg)||dmg<=0)return;
     hurtLog(tg,p,Math.min(dmg,hpNow(tg,now)),now);tg.hp=hpNow(tg,now)-dmg;tg.ld=now;tg.lb=p;spHp(R,tg,tg.hp);
     if(tg.hp<=0){tg.hp=0;tg.al=0;p.k++;p.pts=(p.pts|0)+killPts(p);vulture(p,now);tg.d++;grClear(R,tg);
@@ -858,6 +939,9 @@ function addBot(R,d){
   lobby(R)}
 // حدود الماب من نقاط الظهور: البوت ما يطلع برا
 const inMap=(md,x,z)=>{const q=md.bb||(md.bb=[0,1].flatMap(i=>{const v=md.sp.map(p=>p[i]);return[Math.min(...v)-2,Math.max(...v)+2]}));return x>=q[0]&&x<=q[1]&&z>=q[2]&&z<=q[3]};
+// حدود الساحة لكل خريطة (نفس حدود اللاعب): البوت ما يطلع برا الأسوار مهما كان سبب الحركة (مشي أو تسلق)
+const BOUNDS={ship:[-19.5,19.5,-19.5,19.5],train:[-29.5,29.5,-14.5,74.5]};
+const keepIn=(md,b)=>{const q=md&&BOUNDS[md.n];if(q){b.x=Math.max(q[0],Math.min(q[1],b.x));b.z=Math.max(q[2],Math.min(q[3],b.z))}};
 const botClear=(md,x,z,nx,nz)=>inMap(md,nx,nz)&&![-.35,0,.35].some(o=>wallBetween(md,[x+o,.5,z],[nx+o,.5,nz])||wallBetween(md,[x,.5,z+o],[nx,.5,nz+o]));
 const BOT_AI=[null,{fov:1.2,flee:25,crowd:9,fight:0},{fov:1.5,flee:30,crowd:3,fight:1},{fov:1.9,flee:40,crowd:3,fight:1}];
 const angTo=(b,o)=>{const a=Math.atan2(-(o.x-b.x),o.z-b.z)-(b.yw||0);return Math.abs(Math.atan2(Math.sin(a),Math.cos(a)))};
@@ -1075,7 +1159,8 @@ else if(W.pel&&td>4&&A.fight){const k=(Math.sin(now/600+b.x)>0?2.5:-2.5)/td;goal
     if(goal){goal=route(md,b,goal,now);if(!goal){b.goal=null;b.cover=null}}
     if(goal){const dx=goal[0]-b.x,dz=goal[1]-b.z,d=Math.hypot(dx,dz),n=Math.min(d,speed*.066),x=b.x+dx/(d||1)*n,z=b.z+dz/(d||1)*n;
       if(!botClear(md,b.x,b.z,x,z)){b.goal=null;b.cover=null;b.wp=null}else{b.x=x;b.z=z;b.yw=Math.atan2(-dx,dz);if(d<.4)b.goal=null}}
-    botAim(b,tg,dt);
+    keepIn(md,b);
+botAim(b,tg,dt);
     const face=tg?{x:b.aimx,z:b.aimz}:(!b.amb&&b.hiding&&watch)||(sneak&&lk);if(face)b.yw=Math.atan2(-(face.x-b.x),face.z-b.z);
     if(W.melee){b.hiding=0;b.amb=null}
     {const d=wrapA(b.yw-y0),m=Math.min(BOT_AIM[b.bot].turn,Math.abs(d)*8+.4)*dt;b.yw=y0+Math.max(-m,Math.min(m,d))}

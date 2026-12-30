@@ -103,8 +103,8 @@ function ggKill(R,p){if(!R.gg||!R.on||!p.im)return;
 const IDX=path.join(__dirname,'index.html');
 const srv=http.createServer((q,r)=>{
   if(q.url==='/healthz'){r.end('ok');return}
+  if(q.method==='POST'&&q.url==='/fr'){frRoute(q,r);return}   // الأصدقاء لهم حدودهم الخاصة (بالـIP وبالحساب): تحديثهم كل 4ث كان يستهلك حد الـ120 المشترك
   if(!httpOK(clientIp(q))){r.writeHead(429);r.end('slow down');return}
-  if(q.method==='POST'&&q.url==='/fr'){frRoute(q,r);return}
   {const pth=(q.url||'').split('?')[0];if(q.method==='POST'&&/^\/acc\/(register|login|pw|save|logout|check)$/.test(pth)){accRoute(q,r,pth);return}}
   {const pth=(q.url||'').split('?')[0];if(q.method==='POST'&&/^\/acc\/g\/(start|poll)$/.test(pth)){gRoute(q,r,pth);return}if(q.method==='GET'&&pth==='/acc/g/cb'){gCb(q,r);return}}
   if(q.url.split('?')[0]==='/ice'){   // سيرفرات الاتصال الصوتي: STUN + (اختياري) TURN من متغيرات البيئة TURN_URLS / TURN_USER / TURN_PASS
@@ -121,7 +121,7 @@ const srv=http.createServer((q,r)=>{
 const wss=new WebSocketServer({server:srv,maxPayload:32768});
 const rooms=new Map();let nid=1;
 const cleanN=s=>String(s||'').replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff\[\]<>&"'`\\]/g,'').replace(/\s+/g,' ').trim().slice(0,12);
-const SKINS=['Swat','Worker','Farmer'];
+const SKINS=['Swat','Worker','Farmer','LowPoly','Casual','Jacket','TankTop','Dress'];
 const cleanS=k=>SKINS.includes(k)?k:'';   // سكن مسموح فقط (القائمة نفسها بالعميل skin_data.gd)
 // المهارات (البيركات): 3 ألوان، بيرك واحد بس لكل لون (b أزرق | g أخضر | r أحمر). السيرفر يقبل بس الأسماء اللي بهذا الجدول (مطابق لـ perk_data.gd)،
 // وتتجمّد وقت بداية الجولة (p.pkl): ما أحد يقدر يزيد بيرك ثاني ولا يبدّل بيرك وسط الجولة. الباقي يشوف بيركك من info() فيطبّق تأثيره (الصمت المطبق: صوت الخطوات)
@@ -205,7 +205,7 @@ function sendPics(R,x){const sn=x.seen||(x.seen={});for(const q of R.pl)if(q!==x
 const picsAll=R=>{R.pl.forEach(x=>sendPics(R,x));(R.sp||[]).forEach(x=>sendPics(R,x))};
 const LD=R=>{const l=R.ld;return l&&(R.pl.includes(l)||(R.sp||[]).includes(l))?l:R.pl.find(x=>!x.bot)||(R.sp||[])[0]||R.pl[0]};   // الليدر: R.ld (ممكن يكون مشاهد) وإلا أول لاعب
 const LDMSG=new Set(['kick','vmute','lead','botteam','mode','cfg','go','bot','botgun','botlv']);   // رسائل الليدر: تمر حتى لو هو مشاهد
-const info=R=>R.pl.map(p=>({id:p.id,n:p.n,t:p.t,s:p.s,r:p.rd||p.bot?1:0,vm:p.vm?1:0,a:p.a|0,gv:p.gv||'',sk:p.sk||'',pk:p.pkl||p.pk||{b:'',g:'',r:''},lv:p.lv|0,bg:p.bg||''}));
+const info=R=>R.pl.map(p=>({id:p.id,n:p.n,t:p.t,s:p.s,r:p.rd||p.bot?1:0,vm:p.vm?1:0,a:p.a|0,gv:p.gv||'',sk:p.sk||'',wl:p.wl||[],st:stat(p),pk:p.pkl||p.pk||{b:'',g:'',r:''},lv:p.lv|0,bg:p.bg||''}));
 // ===== تخزين إحصائيات اللاعبين: Upstash Redis المجاني (لو UPSTASH_REDIS_REST_URL و UPSTASH_REDIS_REST_TOKEN موجودين) وإلا ملف JSON: قتلات / موتات / جولات / فوز، مربوطة بمعرّف سري ينشئه الجهاز ويرسله uid
 // المفتاح المحفوظ هو sha256(uid) فلو تسرّب الملف ما ينكشف المعرّف نفسه. على Render المجاني الملفات تضيع مع كل نشر،
 // فاربط قرص دائم وحط مساره في DATA_DIR (مثلاً /var/data)
@@ -315,6 +315,8 @@ function frStat(uk){
     return R.on?{st:'match',mode,min:R.t0?Math.max(0,Math.floor((Date.now()-R.t0)/60000)):0}:{st:'room',mode}}
   return null}
 const presence=(h,uk)=>frStat(uk)||(Date.now()-(BUSY.get(h)||0)<45000?{st:'match',mode:'تدريب'}:null);
+// بطاقة الملف الشخصي: إحصائيات حساب واحد. null = ما قدرنا نحمّلها (ما نعرض أصفار غلط)
+const statsOf=async uk=>{if(!uk)return null;await loadRec({uk});return REMOTE&&!DB[uk]?null:stat({uk})};
 function frRoute(q,r){
   const out=(c,o)=>{r.writeHead(c,{'content-type':'application/json','cache-control':'no-store'});r.end(JSON.stringify(o))};
   if(!linkLim(clientIp(q),'Fi',3000,60000))return out(429,{e:'slow'});
@@ -359,7 +361,11 @@ function frRoute(q,r){
     const list=async l=>(await Promise.all(l.map(info(l)))).filter(Boolean);
     const fr=(await list(a.fr)).sort((x,y)=>y.on-x.on);
     const ev=(EVS.get(a.eh)||[]).filter(x=>Date.now()-x.at<90000&&fr.some(p=>p.id===x.id));EVS.delete(a.eh);
-    out(200,{ev,me:a.fid,note,fr,rq:await list(a.rq),chat});
+    let card;   // pf: 'me' أو رقم صديق / صاحب طلب (مو أي رقم)
+    if(typeof m.pf==='string'){let t=m.pf==='me'?a:null;
+      if(!t&&/^\d{8}$/.test(m.pf)){const h=await fidGet(m.pf);if(h&&(a.fr.includes(h)||a.rq.includes(h)))t=await accGet(h)}
+      const s=t&&await statsOf(t.uk);if(s)card={q:m.pf,s}}
+    out(200,{card,ev,me:a.fid,note,fr,rq:await list(a.rq),chat});
   }catch(e){console.error('fr',e&&e.message);out(500,{e:'srv'})}});
 }
 function accRoute(q,r,path){
@@ -516,11 +522,13 @@ else{try{topMerge(JSON.parse(fs.readFileSync(TOP_FILE,'utf8')))}catch(e){}
 
 // نهاية جولة: لازم لاعبين اثنين أو أكثر. الفوز = أعلى فريق بالقتلات (فريقين) أو أعلى لاعب منفرد (فردي)، والتعادل بدون فائز
 const capK=(R,now)=>R.tl0?Math.max(1,Math.ceil((now-R.tl0)/KILL_GAP)):1;   // أقصى قتلات منطقية خلال الجولة (يمنع تضخيم المتصدرين)
-function recordRound(R,list){if(list.length<2)return;if(new Set(list.map(p=>p.ip)).size<STATS_MIN_IPS)return;const cap=capK(R,Date.now()),win=new Set();
+// list فيها البوتات عشان حساب الفائز، لكن التسجيل للبشر فقط
+function recordRound(R,list){const hm=list.filter(p=>!p.bot);if(list.length<2||!hm.length)return;if(new Set(hm.map(p=>p.ip)).size<STATS_MIN_IPS)return;const cap=capK(R,Date.now()),win=new Set();
   if(R.gg){if(R.ggw&&list.includes(R.ggw))win.add(R.ggw)}
-  else if(R.teams){const s=[0,0];list.forEach(p=>{s[p.t]+=p.k|0});if(s[0]!==s[1]){const wt=s[0]>s[1]?0:1;list.forEach(p=>{if(p.t===wt)win.add(p)})}}
-  else{const mx=Math.max(...list.map(p=>p.k|0)),top=list.filter(p=>(p.k|0)===mx);if(mx>0&&top.length===1)win.add(top[0])}
-  list.forEach(p=>{addRound(p,win.has(p),cap);sendStats(p)})}
+  else if(R.teams){const s=[0,0];list.forEach(p=>{s[p.t]+=p.k|0});if((Math.max(s[0],s[1])>=R.kl||Date.now()-R.tg>=R.tm*1000-1000)&&s[0]!==s[1]){const wt=s[0]>s[1]?0:1;list.forEach(p=>{if(p.t===wt)win.add(p)})}}
+  else{const mx=Math.max(...list.map(p=>p.k|0)),top=list.filter(p=>(p.k|0)===mx);const done=mx>=R.kl||Date.now()-R.tg>=R.tm*1000-1000;   // فوز فقط إذا المباراة كملت (وصلت القتلات أو خلص الوقت)، مو بالطلوع منها
+    if(done&&mx>0&&top.length===1)win.add(top[0])}
+  hm.forEach(p=>{addRound(p,win.has(p),cap);sendStats(p)})}
 const lobbyNow=R=>{R.lq=0;R.lt=Date.now();if(!R.pl.length)return;picsAll(R);bcast(R,{t:'lobby',pl:info(R),teams:R.teams,gg:R.gg|0,op:R.op|0,kl:R.gg?0:(R.kl|0),host:LD(R).id,sp:(R.sp||[]).map(x=>({id:x.id,n:x.n,i:x.si,vm:x.vm?1:0})),code:R.code,map:R.map,tm:R.tm,on:R.on})};
 // تجميع رسائل الغرفة: أقصى رسالة كل LOBBY_MS (كل رسالة تحمل صور كل اللاعبين: كانت تضخّم عرض النطاق)
 const spHp=(R,p,hp)=>{if(!R||!R.sp||!R.sp.length)return;const m=JSON.stringify({t:'ph',id:p.id,hp:Math.max(0,Math.min(100,Math.round(hp))),rg:p.pkl&&p.pkl.r==='recover'?1.4:1});R.sp.forEach(x=>sendRaw(x,m))};   // صحة لاعب للمشاهدين (التعافي يحسبه المشاهد بنفس معادلة hpNow)
@@ -590,11 +598,12 @@ function liveAll(R,fb){const now=Date.now();R.ph=3;R.tl0=now;clearTimeout(R.pt);
   for(const x of R.pl)if(x.im&&(fb||x.rdy))goLive(x,now,t)}
 function endRound(R){if(!R.on)return;R.on=0;clearTm(R);R.ph=0;
   if(R.gg&&!R.ggw){const pm=R.pl.filter(p=>p.pm);if(pm.length){const mx=Math.max(...pm.map(p=>p.lv|0)),top=pm.filter(p=>(p.lv|0)===mx);if(top.length===1&&mx>0)R.ggw=top[0]}}   // انتهى الوقت: الفائز أعلى درجة (لو واحد)
-  if(R.tl0&&Date.now()-R.tl0>=20000)!R.pl.some(x=>x.bot)&&recordRound(R,R.pl.filter(p=>p.pm));   // جولات أقصر من 20ث ما تُحسب (منع زرع الإحصائيات)
+  if(R.tl0&&Date.now()-R.tl0>=20000)R.off&&recordRound(R,R.pl.filter(p=>p.pm));   // جولات أقصر من 20ث ما تُحسب (منع زرع الإحصائيات)
   const m={t:'end',teams:R.teams,gg:R.gg|0,win:R.ggw?R.ggw.id:'',rows:R.pl.filter(p=>p.pm).map(p=>({id:p.id,n:p.n,t:p.t,k:p.k,d:p.d,pt:p.pts|0,a:p.a|0,gv:p.gv||'',lv:p.lv|0}))};
   picsAll(R);
   (R.sp||[]).forEach(x=>send(x,m));
   R.pl.forEach(p=>{if(p.im)send(p,m);p.im=0;p.pm=0;p.rd=0;p.pkl=null;p.pr=0;p.rdy=0;p.go=0;p.tp=0});R.ggw=null;   // الكل يرجع للغرفة وكل واحد لازم يستعد من جديد
+  if(R.off){R.off=0;R.pl=R.pl.filter(x=>!x.bot);[R.tm,R.kl]=R.keep;R.pl.forEach(x=>{if(x.keep){[x.s,x.t]=x.keep;x.keep=null}});lobby(R)}   // ترجع قيم الغرفة
   lobby(R)}
 // لاعب طلع من الجولة (خروج للغرفة أو انقطع): نبلّغ اللي داخل القيم، وإذا ما بقي إلا واحد تنتهي بعد 3 ثواني
 function out(R,p){if(!R.on||!p.im)return;grClear(R,p);p.im=0;p.rd=0;
@@ -604,7 +613,7 @@ function out(R,p){if(!R.on||!p.im)return;grClear(R,p);p.im=0;p.rd=0;
 function leave(p){const R=p.R;if(!R)return;if(p.spec){if(R.ld===p)R.ld=null;R.sp=R.sp.filter(x=>x!==p);p.spec=0;p.R=null;
   if(!R.sp.length&&!R.pl.some(x=>!x.bot)){clearTm(R);clearTimeout(R.lqt);R.on=0;rooms.delete(R.code);return}   // ما بقي إلا بوتات: تنقفل الغرفة
   if(R.on&&!R.sp.length&&!act(R).some(x=>!x.bot))endRound(R);   // الجولة ما فيها إلا بوتات وما أحد يشاهد
-  lobby(R);return}if(R.on&&p.pm){if(R.ph===3&&!R.pl.some(x=>x.bot))addRound(p,false,capK(R,Date.now()));p.pm=0}   // الخروج قبل live ما يُحسب خسارة
+  lobby(R);return}if(R.on&&p.pm){if(R.ph===3&&R.off)addRound(p,false,capK(R,Date.now()));p.pm=0}   // الخروج قبل live ما يُحسب خسارة
   out(R,p);p.R=null;R.pl=R.pl.filter(x=>x!==p);if(R.ld===p)R.ld=null;
   if(!R.pl.some(x=>!x.bot)&&!(R.sp||[]).length)R.pl=[];   // ما بقي إلا بوتات: تنقفل الغرفة
   if(!R.pl.length&&R.ld&&(R.sp||[]).includes(R.ld)){const L=R.ld;R.sp=R.sp.filter(x=>x!==L);L.spec=0;L.s=pickSlot(R);L.t=L.s<PER?0:1;L.rd=0;L.im=0;L.pm=0;R.pl.push(L)}   // الليدر كان يشاهد وآخر لاعب طلع: يرجع يلعب بدل ما تنقفل الغرفة
@@ -626,7 +635,7 @@ function resume(np,m){
   lobby(T);
   if(o.spec)specSync(T,o);
   sendPics(T,o);
-  if(T.on&&o.im)send(o,{t:'resume',map:T.map,tm:T.tm,teams:T.teams,gg:T.gg|0,op:T.op|0,lv:o.lv|0,w:T.gg?GG[o.lv|0]:undefined,lad:T.gg?GG:undefined,pl:info(T).map((q,i)=>({...q,k:T.pl[i].k|0,d:T.pl[i].d|0,hp:T.pl[i].al?Math.round(hpNow(T.pl[i],now)):0})),left:T.tg?Math.max(0,Math.round((T.tg+T.tm*1000-now)/1000)):T.tm,...(needPre(T,o)?{pre:1}:{})});
+  if(T.on&&o.im)send(o,{t:'resume',map:T.map,tm:T.tm,teams:T.teams,gg:T.gg|0,op:T.op|0,kl:T.gg?0:(T.kl|0),lv:o.lv|0,w:T.gg?GG[o.lv|0]:undefined,lad:T.gg?GG:undefined,pl:info(T).map((q,i)=>({...q,k:T.pl[i].k|0,d:T.pl[i].d|0,hp:T.pl[i].al?Math.round(hpNow(T.pl[i],now)):0})),left:T.tg?Math.max(0,Math.round((T.tg+T.tm*1000-now)/1000)):T.tm,...(needPre(T,o)?{pre:1}:{})});
   sendStats(o);return o}
 function handle(p,m){
   const now=Date.now(),R=p.R,t0=R&&R.t0;
@@ -662,7 +671,7 @@ function handle(p,m){
     if(p.vm&&m.d.v!==undefined)return;   // الليدر كاتم صوته: ما يوصل منه أي صوت
     const sd=JSON.stringify(m.d);if(sd.length>3000||!bud(p,'rb',sd.length,now,RTC_OUT)||!bud(tg,'ri',sd.length,now,RTC_IN))return;send(tg,{t:'rtc',from:p.id,d:m.d});return}
   if(m.t==='av'){clearTimeout(p.avt);const ap=()=>{if(!p.R)return;p.a=cleanA(m.a);setG(p,cleanG(m.g));if(!p.R.on)lobby(p.R)};if(thr(p,'av',1000,now))p.avt=setTimeout(ap,1000);else ap();return}   // تغيير سريع ما ينرمي: يتطبق آخر واحد
-  if(m.t==='wl'){if(R.on)return;p.wl=cleanWl(m.wl);return}   // تجهيز الأسلحة: بس بالغرفة قبل الجولة
+  if(m.t==='wl'){if(R.on)return;p.wl=cleanWl(m.wl);lobby(R);return}   // تجهيز الأسلحة: بس بالغرفة قبل الجولة
   if(m.t==='pk'){if(thr(p,'pk',300,now))return;if(R.on)return;p.pk=cleanPk(m.pk);lobby(R);return}   // تغيير البيركات: بس بالغرفة قبل الجولة (أثناء الجولة مرفوض)
   if(m.t==='sk'){if(thr(p,'sk',300,now))return;p.sk=cleanS(m.sk);if(!R.on)lobby(R);return}   // تغيير السكن (يظهر عند الباقين بالجولة الجاية)
   // ===== المشاهدين: خارج R.pl (ما ينحسبون بأي شي)، يستقبلون بس
@@ -700,14 +709,18 @@ function handle(p,m){
   if(m.t==='go'&&LD(R)===p&&!R.on){
     if(m.gg!=null)R.gg=m.gg?1:0;if(R.gg){R.teams=0;R.op=0}
     if(m.op!=null)R.op=m.op&&!R.gg?1:0;
-    if(R.pl.length<2)return send(p,{t:'warn',m:p.spec?'تحتاج لاعبين اثنين على الأقل ضد بعض (انت مشاهد)':'تحتاج لاعبين اثنين على الأقل'});
+    const off=m.off?1:0;if(off){R.gg=0;R.op=0}
+    if(!off&&R.pl.length<2)return send(p,{t:'warn',m:p.spec?'تحتاج لاعبين اثنين على الأقل ضد بعض (انت مشاهد)':'تحتاج لاعبين اثنين على الأقل'});
+    const hn=R.pl.filter(x=>!x.bot).length;if(off&&hn>OFF_HUMANS)return send(p,{t:'warn',m:`المباراة الجماعية أقصاها ${OFF_HUMANS} لاعبين (أنتم ${hn}). العبوا في روم`});
     const nr=R.pl.filter(x=>x!==p&&!x.bot&&!x.rd).map(x=>x.n);if(nr.length)return bcast(R,{t:'nr',n:nr});   // كل ضغطة: الكل يشوف مين مو جاهز
-    if(R.teams&&!(R.pl.some(x=>x.s<PER)&&R.pl.some(x=>x.s>=PER)))return send(p,{t:'warn',m:'لازم يكون لاعب واحد على الأقل بكل فريق'});
+    if(!off&&R.teams&&!(R.pl.some(x=>x.s<PER)&&R.pl.some(x=>x.s>=PER)))return send(p,{t:'warn',m:'لازم يكون لاعب واحد على الأقل بكل فريق'});
     if(validMap(m.map))R.map=m.map;
-    R.tm=Math.max(30,Math.min(7200,+m.tm||R.tm||120));R.on=1;R.t0=now;
+    R.off=off;if(off)offBots(R);
+    if(off){R.keep=[R.tm,R.kl];R.tm=R.teams?OFF_TTM:OFF_TM;R.kl=R.teams?OFF_TKL:OFF_KL}else R.tm=Math.max(30,Math.min(7200,+m.tm||R.tm||120));
+    R.on=1;R.t0=now;
     R.pl.forEach(x=>{x.hp=100;x.ld=0;x.al=1;x.k=0;x.d=0;x.pts=0;x.free=1;x.lh=0;x.im=1;x.pm=1;x.rd=0;x.post=null;x.dodge=null;x.pause=0;x.burst=0;x.rcP=0;x.rcY=0;x.am={};x.fs={};x.vb=0;x.cr=0;x.rlw=0;x.pkl=Object.assign({},x.pk);x.wlk=x.wl?x.wl.slice():null;x.gi=R.gg?{}:grStart(x);x.lv=0;if(R.gg)x.wlk=[GG[0]];x.gl={};x.glt=0;x.st=0;x.hist=[];x.gq=null;x.gu=0;x.gwin=GEAR_START;x.pr=PRE&&!x.bot?1:0;x.rdy=x.bot?1:0;x.go=0;x.tp=0});   // بيركات الجولة تتجمّد هنا
     R.ph=PRE?1:3;R.tg=PRE?0:now;R.tl0=PRE?0:now;R.ord=null;
-    picsAll(R);bcast(R,{t:'start',map:R.map,tm:R.tm,teams:R.teams,gg:R.gg|0,op:R.op|0,lad:R.gg?GG:undefined,pl:info(R),...(PRE?{pre:1}:{})});
+    picsAll(R);bcast(R,{t:'start',map:R.map,tm:R.tm,kl:R.gg?0:(R.kl|0),teams:R.teams,gg:R.gg|0,op:R.op|0,lad:R.gg?GG:undefined,pl:info(R),...(PRE?{pre:1}:{})});
     if(PRE){if(R.pl.some(x=>!x.bot))armPre(R);else armBots(R)}else R.timer=setTimeout(()=>endRound(R),R.tm*1000);return}
   if(!R.on||!p.im)return;
   // قبل live: لا ضرر ولا قنابل ولا صواريخ (العميل ما يرسلها أصلاً، وهذا حماية من الغش)، وطلقات التجربة ما تقفل مهلة تبديل العتاد
@@ -922,6 +935,7 @@ setInterval(()=>wss.clients.forEach(ws=>{if(ws.P)flushS(ws.P)}),33);
 // ===== بوتات الأونلاين: يضيفها الليدر من الغرفة، وحركتها وتصويبها كلها بالسيرفر =====
 const BOT_LV=[null,{n:'سهل',react:900,hit:.16,gap:650,spd:2.1},{n:'متوسط',react:550,hit:.3,gap:400,spd:2.9},{n:'صعب',react:300,hit:.46,gap:260,spd:3.7}];
 // تصويب بشري (نفس أرقام AIM_* في bots.gd): turn=سرعة اللف rad/s، lag=تأخر التصويب، err=خطأ أول نظرة، forgive/floor=أثر حركتك، settle/first=دقة أول طلقات، jump=ضد القفز
+const BOT_WALK_TURN=10;   // rad/s: بدون هدف يلف جسمه بسرعة مع اتجاه مشيه (كان يمشي على جنب لحظة عند كل لفة)
 const BOT_AIM=[null,{turn:2.4,lag:.40,err:1.2,forgive:1.5,floor:.2,settle:1.6,first:.3,jump:.35},{turn:3.8,lag:.25,err:.8,forgive:2.2,floor:.3,settle:1,first:.45,jump:.5},{turn:5.5,lag:.14,err:.45,forgive:3,floor:.45,settle:.6,first:.65,jump:.7}];
 const wrapA=a=>Math.atan2(Math.sin(a),Math.cos(a));
 function botAim(b,tg,dt){const H=BOT_AIM[b.bot];
@@ -931,11 +945,21 @@ function botAim(b,tg,dt){const H=BOT_AIM[b.bot];
 function botAimK(b,tg){const H=BOT_AIM[b.bot];
   return Math.max(H.floor,1-Math.hypot(tg.x-b.aimx,tg.z-b.aimz)/H.forgive)*(H.first+(1-H.first)*Math.min(1,b.aimT/H.settle))*(Math.abs((tg.y||0)-b.aimy)>.15?H.jump:1)}
 const BOT_GUNS=['ak','ar','ak74','r1','r2','smg','m249','snp','m200','mosin','benelli','remington','magnum','varyag','rpg','knife','spear'];
-function addBot(R,d){
-  if(R.pl.length>=MAXP)return;const L=BOT_LV[d];if(!L)return;
+// المباراة الجماعية (من اللوبي، طورين: كل واحد لنفسه، أو 5 ضد 5): السيرفر وحده يحدد العدد والوقت والقتلات والبوتات
+const OFF_N=7,OFF_HUMANS=5,OFF_TM=300,OFF_KL=20;   // كل واحد لنفسه
+const OFF_TEAM=5,OFF_TTM=600,OFF_TKL=40;          // 5 ضد 5: البشر كلهم بفريق واحد (ويكمله بوتات) ضد 5 بوتات
+// أسلحة البوتات: الرشاشات والرايفلات والشوزنات 90% (بالتساوي، 10% لكل واحد)، والنادرة كلها 10%
+const BOT_RARE=['snp','m200','mosin','rpg','magnum','varyag','knife','spear'],BOT_MAIN=['ak','ar','ak74','r1','r2','smg','m249','benelli','remington'];
+const pick=a=>a[Math.random()*a.length|0];
+const offGun=()=>{const r=Math.random();return pick(r<.10?BOT_RARE:BOT_MAIN)};
+function offBots(R){R.pl=R.pl.filter(x=>!x.bot);const T=R.teams,N=T?OFF_TEAM*2:OFF_N;
+  if(T)R.pl.forEach((x,i)=>{x.keep=[x.s,x.t];x.s=i;x.t=0});   // أماكن الغرفة ترجع بعد المباراة
+  while(R.pl.length<N){const n=R.pl.length;addBot(R,2,T?n:null);if(R.pl.length===n)break;Object.assign(R.pl[n],{bg:'rnd',off:1})}}
+function addBot(R,d,at=null){   // at = مكان محدد (مباراة 5 ضد 5 تتعدى MAXP)
+  if(at==null&&R.pl.length>=MAXP)return;const L=BOT_LV[d];if(!L)return;
   let i=1;while(R.pl.some(x=>x.bot&&x.bi===i))i++;
-  const s=pickSlot(R);
-  R.pl.push({id:'b'+nid++,bot:d,bi:i,ws:{readyState:0,close(){}},n:`بوت ${i} (${L.n})`,s,t:s<PER?0:1,R,rd:1,im:0,pm:0,pk:{b:'',g:'',r:''},x:0,y:0,z:0,st:0,hp:100,ld:0,al:1,k:0,d:0,a:0});
+  const s=at==null?pickSlot(R):at;
+  R.pl.push({id:'b'+nid++,bot:d,bi:i,ws:{readyState:0,close(){}},n:`بوت ${i} (${L.n})`,s,t:at==null?(s<PER?0:1):(s<OFF_TEAM?0:1),R,rd:1,im:0,pm:0,pk:{b:'',g:'',r:''},x:0,y:0,z:0,st:0,hp:100,ld:0,al:1,k:0,d:0,a:0});
   lobby(R)}
 // حدود الماب من نقاط الظهور: البوت ما يطلع برا
 const inMap=(md,x,z)=>{const q=md.bb||(md.bb=[0,1].flatMap(i=>{const v=md.sp.map(p=>p[i]);return[Math.min(...v)-2,Math.max(...v)+2]}));return x>=q[0]&&x<=q[1]&&z>=q[2]&&z<=q[3]};
@@ -1063,7 +1087,7 @@ function botTick(R,b,md,now){
   const L=BOT_LV[b.bot],A=BOT_AI[b.bot],foes=R.pl.filter(o=>o!==b&&o.im&&o.al&&!o.pr&&!(R.teams&&o.t===b.t));
   if(b.rt!==R.t0||b.free){   // بداية الجولة أو رجع بعد الموت: أبعد نقطة ظهور عن الخصوم، وينسى كل شي
     const q=(b.rt!==R.t0&&goSpawn(R,md,b))||botSpawn(R,md,b);
-    b.rt=R.t0;b.free=0;b.side=false;b.rw=b.bg==='rnd'?BOT_GUNS[Math.random()*BOT_GUNS.length|0]:b.bg||'ak';b.x=q[0];b.z=q[1];b.y=0;b.st=0;b.yw=0;b.hist=[];b.goal=null;b.cover=null;b.coverT=0;b.cl=null;b.clT=0;b.wp=null;b.amb=null;b.push=0;b.decT=0;b.seenLd=b.ld;b.mem=new Map();b.tid=null;b.w=null;b.lb=null;b.rlEnd=0;b.aimT=0}
+    b.rt=R.t0;b.free=0;b.side=false;b.rw=b.off?offGun():b.bg==='rnd'?BOT_GUNS[Math.random()*BOT_GUNS.length|0]:b.bg||'ak';b.x=q[0];b.z=q[1];b.y=0;b.st=0;b.yw=0;b.hist=[];b.goal=null;b.cover=null;b.coverT=0;b.cl=null;b.clT=0;b.wp=null;b.amb=null;b.push=0;b.decT=0;b.seenLd=b.ld;b.mem=new Map();b.tid=null;b.w=null;b.lb=null;b.rlEnd=0;b.aimT=0}
   const y0=b.yw||0,dt=Math.min(.2,(now-(b.ls||now-66))/1000);
   if(R.ph===3&&b.al){
     let w=R.gg?GG[Math.min(b.lv|0,GG.length-1)]:b.rw||'ak',W=WP[w],hp=hpNow(b,now);
@@ -1163,7 +1187,7 @@ else if(W.pel&&td>4&&A.fight){const k=(Math.sin(now/600+b.x)>0?2.5:-2.5)/td;goal
 botAim(b,tg,dt);
     const face=tg?{x:b.aimx,z:b.aimz}:(!b.amb&&b.hiding&&watch)||(sneak&&lk);if(face)b.yw=Math.atan2(-(face.x-b.x),face.z-b.z);
     if(W.melee){b.hiding=0;b.amb=null}
-    {const d=wrapA(b.yw-y0),m=Math.min(BOT_AIM[b.bot].turn,Math.abs(d)*8+.4)*dt;b.yw=y0+Math.max(-m,Math.min(m,d))}
+    {const d=wrapA(b.yw-y0),m=Math.min(face?BOT_AIM[b.bot].turn:Math.max(BOT_AIM[b.bot].turn,BOT_WALK_TURN),Math.abs(d)*8+.4)*dt;b.yw=y0+Math.max(-m,Math.min(m,d))}
     const aimed=W.melee||!!tg&&Math.abs(wrapA(Math.atan2(-(b.aimx-b.x),b.aimz-b.z)-b.yw))<.3;
     const rel=()=>{if(!W.melee&&!b.rlEnd){b.rlEnd=now+(W.rl||(W.st||.5)*WM[w].mag||2)*1000;bm(R,{t:'fx',id:b.id,k:'reload',w,x:+b.x.toFixed(2),z:+b.z.toFixed(2),y:0})}};
     if(!vis.length&&b.am<WM[w].mag*.4)rel();

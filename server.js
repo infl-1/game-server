@@ -357,7 +357,7 @@ function frRoute(q,r){
     const u=UNR.get(a.eh)||{};let chat=[];
     if(o&&a.fr.includes(o.eh)){chat=fresh(CHAT.get(key));delete u[o.fid]}
     const info=l=>async h=>{const x=await accGet(h);if(!x)return null;const gh=x.ag?ehOf(x.ag).slice(0,12):'',on=Date.now()-(SEEN.get(h)||0)<45000;
-      return{av:x.av|0,gh,g:gh&&!have.includes(gh)?x.ag:undefined,...(l===a.fr&&presence(h,x.uk)),id:x.fid,n:x.nm||'لاعب',on,u:u[x.fid]|0}};
+      return{av:x.av|0,gh,g:gh&&!have.includes(gh)?x.ag:undefined,...(l===a.fr&&presence(h,x.uk)),ago:SEEN.has(h)?Math.floor((Date.now()-SEEN.get(h))/60000):-1,id:x.fid,n:x.nm||'لاعب',on,u:u[x.fid]|0}};
     const list=async l=>(await Promise.all(l.map(info(l)))).filter(Boolean);
     const fr=(await list(a.fr)).sort((x,y)=>y.on-x.on);
     const ev=(EVS.get(a.eh)||[]).filter(x=>Date.now()-x.at<90000&&fr.some(p=>p.id===x.id));EVS.delete(a.eh);

@@ -17,5 +17,7 @@
   "varyag": {"rpm": 330, "dmg": 25, "auto": 1, "mag": 17, "rl": 1.7, "r0": 14, "r1": 45, "mn": 0.45, "hs": 2, "lm": 0.8},
   "rpg": {"rpm": 40, "dmg": 300, "auto": 0, "mag": 1, "rl": 3.8, "res": 3, "r0": 999, "r1": 1000, "mn": 1, "hs": 1, "lm": 1, "rocket": 1},
   "knife": {"rpm": 200, "dmg": 100, "auto": 1, "mag": 1, "rl": 1, "r0": 999, "r1": 1000, "mn": 1, "hs": 1, "lm": 1, "melee": 1, "reach": 1.7},
+  "knife2": {"rpm": 200, "dmg": 100, "auto": 1, "mag": 1, "rl": 1, "r0": 999, "r1": 1000, "mn": 1, "hs": 1, "lm": 1, "melee": 1, "reach": 1.7},
+  "knife3": {"rpm": 200, "dmg": 100, "auto": 1, "mag": 1, "rl": 1, "r0": 999, "r1": 1000, "mn": 1, "hs": 1, "lm": 1, "melee": 1, "reach": 1.7},
   "spear": {"rpm": 200, "dmg": 100, "auto": 1, "mag": 1, "rl": 1, "r0": 999, "r1": 1000, "mn": 1, "hs": 1, "lm": 1, "melee": 1, "reach": 2.3}
 }
